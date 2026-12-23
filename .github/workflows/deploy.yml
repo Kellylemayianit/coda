@@ -1,0 +1,79 @@
+name: Deploy
+
+# main        -> staging (automatic)
+# tag v*      -> production
+# manual run  -> pick staging or production
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Where to deploy
+        type: choice
+        options: [staging, production]
+        default: staging
+
+permissions:
+  contents: read
+
+jobs:
+  staging:
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'workflow_dispatch' && inputs.target == 'staging') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    concurrency: { group: deploy-staging, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Deploy to Cloudflare (staging)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: coda-api
+          environment: staging
+          command: deploy --env staging
+          secrets: |
+            CODA_API_KEY
+        env:
+          CODA_API_KEY: ${{ secrets.CODA_API_KEY }}
+      - name: Health check
+        if: ${{ vars.STAGING_URL != '' }}
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 3 "${{ vars.STAGING_URL }}/health"
+
+  production:
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.target == 'production') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production   # add required reviewers on this environment for a manual approval gate
+    concurrency: { group: deploy-production, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Deploy to Cloudflare (production)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: coda-api
+          command: deploy --env=""
+          secrets: |
+            CODA_API_KEY
+        env:
+          CODA_API_KEY: ${{ secrets.CODA_API_KEY }}
+      - name: Health check
+        if: ${{ vars.PRODUCTION_URL != '' }}
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 3 "${{ vars.PRODUCTION_URL }}/health"
