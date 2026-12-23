@@ -1,58 +1,42 @@
-# coda-edl
+# Coda
 
-The data contract for Coda: the Edit Decision List (EDL), the only operations that may change it,
-conflict rules, diffs and agent proposals. Pure TypeScript, no I/O, so it runs unchanged inside the
-project Durable Object, the MCP server, the render worker and the browser.
+AI-native video editing IDE: one JSON timeline (EDL) edited by humans and agents through validated operations.
 
-## Use
+| Folder | What it is |
+|---|---|
+| `coda-edl/` | The data contract: schema, ops, conflict rules, diffs, proposals. Pure TypeScript, 23 tests. |
+| `coda-api/` | Cloudflare Worker (Hono) + one Durable Object per project: persistence, revision log, WebSocket sync, modes, proposals, range locks, undo. Also serves the built frontend. |
+| `coda-web/` | React + Vite + TypeScript frontend: timeline, preview, agent panel, inspector, assets, mobile layout. |
+| `.github/workflows/` | `ci.yml` (checks on every PR) and `deploy.yml` (main to staging, tags to production). |
+| `docs/DEPLOY.md` | The deployment manual. Start here. |
 
-```ts
-import { createEmptyEdl, applyOps, previewProposal, acceptProposal } from 'coda-edl';
-
-const edl = createEmptyEdl({ id: 'proj_1' });                  // 30 fps, tracks V1 + A1
-const r = applyOps(edl, rawOpsFromTheModel, { actor: 'agent', baseRev: edl.rev });
-if (r.ok) save(r.edl);                                          // r.rev, r.changes {created, modified, deleted}
-else reply(r.error, currentEdl);                                // code, message, opIndex, currentRev -> agent re-reads and retries
+## Quick start
+```
+npm install
+cp coda-api/.dev.vars.example coda-api/.dev.vars
+npm run build && npm run dev        # http://127.0.0.1:8787  (project: demo, key: dev-secret)
+npm test                            # edl + frontend helper tests
 ```
 
-`applyOps` validates raw input itself, so model output can be passed straight in.
+## Scripts (repo root)
+`dev` Worker + UI, `dev:web` Vite with hot reload, `build` frontend, `typecheck`, `test`, `deploy` (build then deploy production).
 
-## Rules
+## API
+All under `/api`, with `Authorization: Bearer <CODA_API_KEY>` (or `?token=` for WebSockets).
 
-- Time is integer frames (`fps` is a rational). No seconds in the EDL, so no drift.
-- Ids are stable. Ops target clip ids, never timestamps.
-- One successful batch = exactly one new `rev`. A failure applies nothing (atomic).
-- Human wins: an agent op on a clip with `modRev > baseRev` fails with `CONFLICT`. A deleted target fails with `CLIP_NOT_FOUND`.
-- Per track: no overlaps, media inside the source asset's length, audio on audio tracks, gap-fills on video tracks.
-- Gap-fill nodes are declarative: `{prompt, model, status, promptHash, resolvedAssetId}`. Same prompt+model gives the same `promptHash`, so results are cacheable and regeneration is a prompt change (`set_gap_fill_prompt` resets to `pending`).
-
-## Ops
-
-| op | purpose |
+| | |
 |---|---|
-| `insert_clip` | place an asset on a track |
-| `trim_clip` | move a clip's start or end edge to a timeline frame (source in-point follows) |
-| `split_clip` | cut a media clip in two, contiguous source |
-| `move_clip` | change start and optionally track (same kind only) |
-| `delete_clip` | remove; `ripple: true` closes the gap on that track |
-| `ripple_delete` | remove a time range and close the gap, all tracks by default (keeps sync); splits clips that straddle |
-| `set_volume` | 0 to 4 |
-| `add_track`, `add_marker` | structure |
-| `add_gap_fill`, `set_gap_fill_prompt`, `set_gap_fill_status`, `resolve_gap_fill` | generated-clip lifecycle |
+| POST /projects/:id | create (idempotent) |
+| GET /projects/:id/edl | current EDL + mode |
+| POST /projects/:id/ops | `{ops, actor, baseRev?, label?}`; 409 on CONFLICT / RANGE_LOCKED |
+| PUT /projects/:id/mode | manual, copilot, autopilot |
+| POST/GET /projects/:id/proposals, GET .../:pid/preview, POST .../:pid/accept `{onlyOps?}`, POST .../:pid/reject | Co-pilot flow |
+| GET /projects/:id/history, POST /projects/:id/revert `{toRev}` | audit and undo/redo |
+| GET/POST /projects/:id/locks, DELETE .../locks/:lockId | soft range locks |
+| GET /projects/:id/ws | realtime: `ops`, `lock`, `unlock`, `get`, `ping` |
+| POST /projects/:id/agent, POST /projects/:id/compile | 501 until orchestration and the render worker exist |
 
-## Proposals (Co-pilot mode)
+Mode rules (enforced on the server): Manual blocks the agent. Co-pilot forces agent changes through proposals. Autopilot lets the agent apply live. Humans always win conflicts.
 
-`previewProposal(edl, proposal, onlyOps?)` dry-runs and returns `diff` (added / removed / changed clips, runtime delta) for the amber UI.
-`acceptProposal` applies it with the same conflict rules. `onlyOps` supports "accept selected".
-
-## For the other pieces
-
-- **Durable Object:** keep the current EDL + a revision log; call `applyOps`, persist `r.edl`, broadcast `r.changes`.
-- **MCP tools:** generate tool input schemas from `schema/op.schema.json` (`npm run schema` regenerates them).
-- **LLM routes:** use `schema/op.schema.json` as the `response_format` / tool schema once Nexura passes tools through; until then ask for JSON and let `applyOps` reject bad output.
-
-## Not in here (by design)
-
-Persistence, WebSocket, undo history (store revisions in the DO), rendering, model calls.
-
-`npm test` (22 tests), `npm run typecheck`, `npm run schema`.
+## Frontend controls
+Drag a clip to move it (or across tracks), drag its edges to trim, drag empty lane space to select a range (lock it, cut it, or ask the agent). Keys: Space play/pause, S split at the playhead, Delete remove (Shift+Delete closes the gap), Ctrl/Cmd+Z undo, Shift+Ctrl/Cmd+Z redo, + and - zoom, arrows nudge the playhead.

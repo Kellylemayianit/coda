@@ -1,0 +1,31 @@
+{
+  // One Worker serves both the API (/api/*) and the built frontend (coda-web/dist).
+  "name": "coda",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "../coda-web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/health"]
+  },
+  "durable_objects": { "bindings": [{ "name": "PROJECT", "class_name": "ProjectDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProjectDO"] }],
+  "observability": { "enabled": true },
+
+  // Staging is a fully separate Worker with its own Durable Objects (so its data never touches production).
+  // Deploy with: wrangler deploy --env staging. Non-inheritable keys must be repeated here.
+  "env": {
+    "staging": {
+      "name": "coda-staging",
+      "assets": {
+        "directory": "../coda-web/dist",
+        "not_found_handling": "single-page-application",
+        "run_worker_first": ["/api/*", "/health"]
+      },
+      "durable_objects": { "bindings": [{ "name": "PROJECT", "class_name": "ProjectDO" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProjectDO"] }],
+      "observability": { "enabled": true }
+    }
+  }
+  // Secrets are never in this file: wrangler secret put CODA_API_KEY [--env staging]
+}

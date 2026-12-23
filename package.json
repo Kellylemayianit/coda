@@ -1,28 +1,17 @@
 {
-  "name": "coda-edl",
-  "version": "0.1.0",
+  "name": "coda",
   "private": true,
-  "type": "module",
-  "description": "Coda Edit Decision List: schema, validated operations, diff and proposals. Pure TypeScript, no I/O.",
-  "main": "src/index.ts",
+  "workspaces": [
+    "coda-edl",
+    "coda-api",
+    "coda-web"
+  ],
   "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "schema": "tsx scripts/emit-schema.ts"
-  },
-  "directories": {
-    "test": "test"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "dependencies": {
-    "tsx": "^4.23.16",
-    "typescript": "^7.1.2",
-    "vitest": "^5.1.2",
-    "zod": "^4.6.7"
-  },
-  "devDependencies": {
-    "@types/node": "^26.6.12"
+    "test": "npm -w coda-edl run test && npm -w coda-web run test",
+    "typecheck": "npm -w coda-edl run typecheck && npm -w coda-api run typecheck && npm -w coda-web run typecheck",
+    "build": "npm -w coda-web run build",
+    "dev": "npm -w coda-api run dev",
+    "dev:web": "npm -w coda-web run dev",
+    "deploy": "npm run build && npm -w coda-api run deploy"
   }
 }
