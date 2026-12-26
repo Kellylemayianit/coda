@@ -10,6 +10,8 @@
   },
   "durable_objects": { "bindings": [{ "name": "PROJECT", "class_name": "ProjectDO" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProjectDO"] }],
+  // Workers AI: runs the agent's models and speech-to-text. No API key needed.
+  "ai": { "binding": "AI" },
   "observability": { "enabled": true },
 
   // Staging is a fully separate Worker with its own Durable Objects (so its data never touches production).
@@ -24,6 +26,7 @@
       },
       "durable_objects": { "bindings": [{ "name": "PROJECT", "class_name": "ProjectDO" }] },
       "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProjectDO"] }],
+      "ai": { "binding": "AI" },
       "observability": { "enabled": true }
     }
   }

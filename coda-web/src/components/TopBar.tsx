@@ -7,7 +7,8 @@ const MODES: { id: Mode; label: string }[] = [{ id: 'manual', label: 'Manual' },
 
 export function TopBar() {
   const { edl, mode, status, conn, undoStack, redoStack } = useStore();
-  const { setMode, undo, redo, disconnect, simulateProposal, say } = useStore();
+  const { setMode, undo, redo, disconnect, simulateProposal, say, setTraining } = useStore();
+  const settings = useStore((s) => s.settings);
   const [dev, setDev] = useState(false);
   if (!edl || !conn) return null;
   const render = async () => { const r = await api.compile(conn); say(r.json?.error ?? 'Render started', r.status === 200 ? 'info' : 'error'); };
@@ -29,6 +30,10 @@ export function TopBar() {
         {dev && (
           <div className="menu-pop" onClick={() => setDev(false)}>
             <button className="btn sm" onClick={() => void simulateProposal(sampleProposalOps(edl))}>Dev: simulate agent proposal</button>
+            <label className="train" onClick={(e) => e.stopPropagation()}>
+              <input type="checkbox" checked={settings.trainingOptIn} disabled={!settings.trainingAvailable} onChange={(e) => void setTraining(e.target.checked)} />
+              <span>Contribute agent chats to training<span className="mut"> (encrypted, write-only){settings.trainingAvailable ? '' : ' - not configured on this server'}</span></span>
+            </label>
             <button className="btn sm" onClick={() => void render()}>Render master</button>
             <button className="btn sm" onClick={disconnect}>Disconnect</button>
           </div>

@@ -120,3 +120,8 @@ textarea{resize:vertical}
   .btn.sm{min-height:40px}
   .toast{bottom:68px}
 }
+
+.served{margin-top:6px}
+.train{display:flex;gap:8px;align-items:flex-start;padding:6px 4px;font-size:12px;cursor:pointer}
+.train input{width:auto;margin-top:2px}
+.msg.agent{border-color:var(--mint)}

@@ -49,10 +49,10 @@ else reply(r.error, currentEdl);                                // code, message
 
 - **Durable Object:** keep the current EDL + a revision log; call `applyOps`, persist `r.edl`, broadcast `r.changes`.
 - **MCP tools:** generate tool input schemas from `schema/op.schema.json` (`npm run schema` regenerates them).
-- **LLM routes:** use `schema/op.schema.json` as the `response_format` / tool schema once Nexura passes tools through; until then ask for JSON and let `applyOps` reject bad output.
+- **LLM routes:** use `schema/op.schema.json` as the tool schema (the Worker's agent does this) and let `applyOps` reject bad output.
 
 ## Not in here (by design)
 
 Persistence, WebSocket, undo history (store revisions in the DO), rendering, model calls.
 
-`npm test` (23 tests), `npm run typecheck`, `npm run schema`.
+`npm test` (31 tests), `npm run typecheck`, `npm run schema`.

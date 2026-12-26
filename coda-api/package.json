@@ -7,8 +7,18 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "test": "vitest run"
   },
-  "dependencies": { "coda-edl": "*", "hono": "^4", "zod": "^4" },
-  "devDependencies": { "@cloudflare/workers-types": "^4", "typescript": "*", "wrangler": "^4" }
+  "dependencies": {
+    "coda-edl": "*",
+    "hono": "^4",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4",
+    "typescript": "*",
+    "vitest": "^5.1.2",
+    "wrangler": "^4"
+  }
 }

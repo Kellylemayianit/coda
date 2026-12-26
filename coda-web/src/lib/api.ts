@@ -35,6 +35,10 @@ export const api = {
   reject: (c: Conn, id: string) => http(c, 'POST', `/proposals/${id}/reject`, {}),
   revert: (c: Conn, toRev: number) => http(c, 'POST', '/revert', { toRev, actor: 'human' }),
   agent: (c: Conn, message: string, range: { start: number; end: number } | null) => http(c, 'POST', '/agent', { message, range }),
+  analyses: (c: Conn) => http(c, 'GET', '/analysis'),
+  analyze: (c: Conn, assetId: string) => http(c, 'POST', `/assets/${encodeURIComponent(assetId)}/analyze`, {}),
+  settings: (c: Conn) => http(c, 'GET', '/settings'),
+  setSettings: (c: Conn, trainingOptIn: boolean) => http(c, 'PUT', '/settings', { trainingOptIn }),
   compile: (c: Conn) => http(c, 'POST', '/compile', {}),
 };
 

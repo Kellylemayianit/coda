@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import type { Asset } from 'coda-edl';
+import { cutOps, cutsForClip, type Asset } from 'coda-edl';
 import { useStore } from '../lib/store';
 import { describeOp, fpsOf, pickInsertTrack, secToFrames, toClock } from '../lib/edl';
 
 // ---------------- Agent / chat ----------------
 export function AgentPanel() {
-  const { thread, proposals, mode, draft, edl } = useStore();
+  const { thread, proposals, mode, draft, edl, agentBusy, agentStatus } = useStore();
   const { sendToAgent, set } = useStore();
   const fps = edl ? fpsOf(edl) : 30;
   return (
@@ -18,13 +18,14 @@ export function AgentPanel() {
             const p = proposals.find((x) => x.id === t.proposalId);
             return p ? <ProposalCard key={t.id} id={p.id} fps={fps} /> : null;
           }
-          return <div key={t.id} className={`msg ${t.kind}`}>{t.text}</div>;
+          return <div key={t.id} className={`msg ${t.kind}`}>{t.text}{t.kind === 'agent' && t.served && <div className="mono mut served">served by {t.served}</div>}</div>;
         })}
+        {agentBusy && <div className="msg event" aria-live="polite">{agentStatus ?? 'Working...'}</div>}
       </div>
       <form className="composer" onSubmit={(e) => { e.preventDefault(); const text = draft; set({ draft: '' }); void sendToAgent(text); }}>
         <textarea rows={2} value={draft} placeholder="Ask Coda to edit, find or generate..." onChange={(e) => set({ draft: e.target.value })}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
-        <button className="btn go" type="submit" disabled={!draft.trim()}>Send</button>
+        <button className="btn go" type="submit" disabled={!draft.trim() || agentBusy}>Send</button>
       </form>
     </div>
   );
@@ -66,6 +67,7 @@ export function Inspector() {
   const edl = useStore((s) => s.edl)!;
   const selection = useStore((s) => s.selection);
   const { submit } = useStore();
+  const analyses = useStore((s) => s.analyses);
   const found = selection ? edl.tracks.flatMap((t) => t.clips.map((c) => ({ c, t }))).find((x) => x.c.id === selection) : undefined;
   const fps = fpsOf(edl);
   const assets = Object.values(edl.assets);
@@ -87,6 +89,19 @@ export function Inspector() {
           <div className="fld"><span className="mut">Source in</span><span className="mono">{c.srcIn}</span></div>
           {num('Volume (0-4)', c.volume, (n) => void submit([{ op: 'set_volume', clipId: c.id, volume: Math.min(4, Math.max(0, n)) }], 'set volume'), 0.1)}
         </>}
+        {c.type === 'media' && (() => {
+          const a = analyses[c.assetId];
+          if (!a || a.status !== 'ready') return null;
+          const cuts = cutsForClip(edl, c, a.pauses);
+          const secs = cuts.reduce((n, x) => n + x.seconds, 0);
+          return (
+            <div className="card">
+              <div className="card-title">Dead air</div>
+              <div className="mut">{cuts.length ? `${cuts.length} pauses in this clip, ${secs.toFixed(1)}s in total. A quarter second is kept at each end so cuts sound natural.` : 'No pauses long enough to cut in this clip.'}</div>
+              {cuts.length > 0 && <button className="btn go sm" style={{ marginTop: 8 }} onClick={() => void submit(cutOps(cuts), `cut ${cuts.length} pauses`)}>Cut dead air ({cuts.length})</button>}
+            </div>
+          );
+        })()}
         {c.type === 'gap_fill' && <>
           <label className="fld col"><span className="mut">Prompt</span>
             <textarea rows={3} defaultValue={c.node.prompt} key={c.node.promptHash}
@@ -114,7 +129,9 @@ export function Inspector() {
 export function AssetsPanel() {
   const edl = useStore((s) => s.edl)!;
   const playhead = useStore((s) => s.playhead);
-  const { submit } = useStore();
+  const { submit, analyzeAsset } = useStore();
+  const analyses = useStore((s) => s.analyses);
+  const analyzing = useStore((s) => s.analyzing);
   const [f, setF] = useState({ name: '', kind: 'video' as Asset['kind'], uri: '', seconds: '' });
   const fps = fpsOf(edl);
   const assets = Object.values(edl.assets);
@@ -139,7 +156,12 @@ export function AssetsPanel() {
           <div className="card asset" key={a.id}>
             <div><strong>{a.name ?? a.id}</strong> <span className="mono mut">{a.kind}{a.durationFrames ? ` ${toClock(a.durationFrames, fps)}` : ''}</span></div>
             <div className="mono mut ellipsis">{a.uri}</div>
-            <button className="btn sm" onClick={() => insert(a)}>Insert at playhead</button>
+            {analyses[a.id]?.status === 'ready' && <div className="mono mut">transcribed: {analyses[a.id]!.wordCount ?? 0} words, {analyses[a.id]!.pauses.length} pauses</div>}
+            {analyses[a.id]?.status === 'failed' && <div className="mono" style={{ color: 'var(--red)' }}>{analyses[a.id]!.error}</div>}
+            <div className="row">
+              <button className="btn sm" onClick={() => insert(a)}>Insert at playhead</button>
+              {a.kind !== 'image' && <button className="btn sm" disabled={analyzing === a.id} onClick={() => void analyzeAsset(a.id)}>{analyzing === a.id ? 'Analyzing...' : analyses[a.id]?.status === 'ready' ? 'Re-analyze' : 'Transcribe and find dead air'}</button>}
+            </div>
           </div>
         ))}
         <form className="card stack" onSubmit={(e) => { e.preventDefault(); void add(); }}>
@@ -170,7 +192,7 @@ export function CrewPanel() {
       <div className="panel-hd"><span>Crew</span><span className="mono mut">6 models</span></div>
       <div className="pad stack">
         {CREW.map((c) => <div key={c.name}><span className={`dot ${c.on ? 'on' : ''}`} />{c.name} <span className="mut">{c.role}</span></div>)}
-        <div className="mut">Models connect through Nexura once the agent orchestration step is built. Nothing is running yet.</div>
+        <div className="mut">The agent's models are set per role (master, retry, shadow) on the server. This list is a preview; live status comes later.</div>
       </div>
     </div>
   );

@@ -4,7 +4,20 @@ import {
   type EDL, type Actor, type ApplyResult, type Changes,
 } from 'coda-edl';
 
-export interface Env { PROJECT: DurableObjectNamespace<ProjectDO>; CODA_API_KEY?: string; CODA_ORIGINS?: string }
+export interface Env {
+  PROJECT: DurableObjectNamespace<ProjectDO>;
+  CODA_API_KEY?: string; CODA_ORIGINS?: string;
+  /** Workers AI binding: runs the agent's models and speech-to-text with no API key. */
+  AI?: Ai;
+  /** Optional Media Transformations binding: extracts the audio track from video files for transcription. */
+  MEDIA?: unknown;
+  /** JSON overriding which models serve master, master_retry and shadow (see docs/AGENT.md). */
+  LLM_ROUTES?: string;
+  AGENT_DAILY_CALLS?: string; AGENT_MAX_ROUNDS?: string; ANALYSIS_DAILY?: string;
+  /** Public key (base64 SPKI) for the write-only training log. Without it nothing is ever stored for training. */
+  CODA_TRAIN_PUBKEY?: string;
+  [secret: string]: unknown;
+}
 export type Mode = 'manual' | 'copilot' | 'autopilot';
 export type Fail = { ok: false; error: { code: string; message: string; opIndex: number; currentRev: number }; edl: EDL };
 export type Done = { ok: true; rev: number; changes: Changes; edl: EDL };
@@ -32,6 +45,10 @@ export class ProjectDO extends DurableObject<Env> {
       sql.exec(`CREATE TABLE IF NOT EXISTS revisions (rev INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL, label TEXT, ops TEXT NOT NULL, snapshot TEXT NOT NULL)`);
       sql.exec(`CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL)`);
       sql.exec(`CREATE TABLE IF NOT EXISTS locks (id TEXT PRIMARY KEY, owner TEXT NOT NULL, t_start INTEGER NOT NULL, t_end INTEGER NOT NULL, track_ids TEXT NOT NULL, expires INTEGER NOT NULL)`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS analysis (asset_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, data TEXT NOT NULL)`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS agent_budget (day TEXT PRIMARY KEY, used INTEGER NOT NULL)`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, mode TEXT NOT NULL, message TEXT NOT NULL, reply TEXT NOT NULL, ok INTEGER NOT NULL, proposal_id TEXT, calls TEXT NOT NULL)`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS training_log (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, sealed TEXT NOT NULL)`);
       const get = (k: string) => sql.exec<{ value: string }>(`SELECT value FROM state WHERE key = ?`, k).toArray()[0]?.value;
       const e = get('edl'); if (e) this.edl = JSON.parse(e) as EDL;
       const m = get('mode'); if (m === 'manual' || m === 'copilot' || m === 'autopilot') this.mode = m;
@@ -218,6 +235,82 @@ export class ProjectDO extends DurableObject<Env> {
   }
 
   webSocketError(ws: WebSocket): void { this.webSocketClose(ws); }
+
+  // ---------- agent support ----------
+  /** Count one model call against today's per-project budget. Returns false when the budget is used up. */
+  agentSpend(limit: number, bucket = 'agent'): boolean {
+    const today = new Date().toISOString().slice(0, 10);
+    const day = `${today}:${bucket}`;
+    const sql = this.ctx.storage.sql;
+    sql.exec(`DELETE FROM agent_budget WHERE substr(day, 1, 10) < ?`, today);
+    const used = sql.exec<{ used: number }>(`SELECT used FROM agent_budget WHERE day = ?`, day).toArray()[0]?.used ?? 0;
+    if (used >= limit) return false;
+    sql.exec(`INSERT INTO agent_budget(day, used) VALUES(?, 1) ON CONFLICT(day) DO UPDATE SET used = used + 1`, day);
+    return true;
+  }
+
+  // ---------- speech analysis (transcripts, dead air) ----------
+  saveAnalysis(assetId: string, data: Record<string, unknown>): void {
+    this.ctx.storage.sql.exec(`INSERT INTO analysis(asset_id, ts, data) VALUES(?,?,?) ON CONFLICT(asset_id) DO UPDATE SET ts = excluded.ts, data = excluded.data`, assetId, Date.now(), JSON.stringify(data));
+    this.broadcast({ type: 'analysis', assetId, status: data.status });
+  }
+
+  /** Summaries (no word-level spans): what the UI and the agent need. */
+  listAnalyses(): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const r of this.ctx.storage.sql.exec<{ asset_id: string; data: string }>(`SELECT asset_id, data FROM analysis`).toArray()) {
+      const { spans: _s, ...summary } = JSON.parse(r.data) as Record<string, unknown>;
+      out[r.asset_id] = { ...summary, text: typeof summary.text === 'string' ? summary.text.slice(0, 4000) : undefined };
+    }
+    return out;
+  }
+
+  getTranscript(assetId: string): unknown {
+    const r = this.ctx.storage.sql.exec<{ data: string }>(`SELECT data FROM analysis WHERE asset_id = ?`, assetId).toArray()[0];
+    return r ? JSON.parse(r.data) : null;
+  }
+
+  agentEmit(ev: object): void { this.broadcast(ev); }
+
+  agentTurns(n = 6): { role: 'user' | 'assistant'; content: string }[] {
+    const rows = this.ctx.storage.sql.exec<{ message: string; reply: string }>(`SELECT message, reply FROM agent_runs ORDER BY ts DESC LIMIT ?`, n).toArray().reverse();
+    return rows.flatMap((r) => [{ role: 'user' as const, content: r.message }, { role: 'assistant' as const, content: r.reply }]);
+  }
+
+  recordRun(r: { id: string; mode: string; message: string; reply: string; ok: boolean; proposalId?: string; calls: unknown[] }): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`INSERT OR REPLACE INTO agent_runs(id, ts, mode, message, reply, ok, proposal_id, calls) VALUES(?,?,?,?,?,?,?,?)`,
+      r.id, Date.now(), r.mode, r.message, r.reply, r.ok ? 1 : 0, r.proposalId ?? null, JSON.stringify(r.calls));
+    sql.exec(`DELETE FROM agent_runs WHERE ts < ?`, Date.now() - 30 * 24 * 3600 * 1000);
+  }
+
+  getSettings(): { trainingOptIn: boolean } {
+    const v = this.ctx.storage.sql.exec<{ value: string }>(`SELECT value FROM state WHERE key = 'settings'`).toArray()[0]?.value;
+    const s = v ? (JSON.parse(v) as { trainingOptIn?: boolean }) : {};
+    return { trainingOptIn: s.trainingOptIn === true };
+  }
+
+  setSettings(patch: { trainingOptIn?: boolean }): { trainingOptIn: boolean } {
+    const next = { ...this.getSettings(), ...patch };
+    this.ctx.storage.sql.exec(`INSERT INTO state(key,value) VALUES('settings',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, JSON.stringify(next));
+    return next;
+  }
+
+  /** Stores an already-encrypted record. The Worker never holds the key that could read it back. */
+  saveTraining(id: string, sealedJson: string): void {
+    this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO training_log(id, ts, sealed) VALUES(?,?,?)`, id, Date.now(), sealedJson);
+  }
+
+  exportTraining(since = 0, limit = 100): { id: string; ts: number; sealed: unknown }[] {
+    return this.ctx.storage.sql.exec<{ id: string; ts: number; sealed: string }>(`SELECT id, ts, sealed FROM training_log WHERE ts > ? ORDER BY ts ASC LIMIT ?`, since, Math.min(limit, 500))
+      .toArray().map((r) => ({ id: r.id, ts: r.ts, sealed: JSON.parse(r.sealed) as unknown }));
+  }
+
+  /** Deleting a project's training records is the crypto-shredding path for erasure requests. */
+  deleteTraining(): { deleted: number } {
+    const n = this.ctx.storage.sql.exec(`DELETE FROM training_log RETURNING id`).toArray().length;
+    return { deleted: n };
+  }
 
   // ---------- internals ----------
   private need(): EDL {

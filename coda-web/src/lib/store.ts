@@ -1,10 +1,10 @@
 import { create } from 'zustand';
-import type { EDL, Op, EdlDiff } from 'coda-edl';
+import type { Analysis, EDL, Op, EdlDiff } from 'coda-edl';
 import { api, Live, type Conn, type Lock, type Mode, type Msg, type ProposalRow, type Result } from './api';
 
 export type Tab = 'chat' | 'edit' | 'assets' | 'crew';
 export type ThreadItem =
-  | { id: string; kind: 'user' | 'agent' | 'event'; text: string; ts: number }
+  | { id: string; kind: 'user' | 'agent' | 'event'; text: string; ts: number; runId?: string; served?: string }
   | { id: string; kind: 'proposal'; proposalId: string; ts: number };
 export type Range = { start: number; end: number } | null;
 
@@ -30,6 +30,11 @@ interface State {
   undoStack: number[];
   redoStack: number[];
   live: Live | null;
+  agentBusy: boolean;
+  agentStatus: string | null;
+  analyses: Record<string, Analysis>;
+  analyzing: string | null;
+  settings: { trainingOptIn: boolean; trainingAvailable: boolean };
 
   connect(conn: Conn): Promise<void>;
   disconnect(): void;
@@ -43,6 +48,9 @@ interface State {
   simulateProposal(ops: Op[]): Promise<void>;
   sendToAgent(text: string): Promise<void>;
   lockRange(): Promise<void>;
+  setTraining(on: boolean): Promise<void>;
+  loadAnalyses(): Promise<void>;
+  analyzeAsset(assetId: string): Promise<void>;
   say(text: string, kind?: 'info' | 'error'): void;
   set(p: Partial<State>): void;
 }
@@ -73,7 +81,26 @@ export const useStore = create<State>()((set, get) => {
         break;
       }
       case 'mode': set({ mode: m.mode }); break;
+      case 'agent_status': set({ agentStatus: m.text, agentBusy: true }); break;
+      case 'agent_delta':
+        set((st) => {
+          const id = `stream_${m.runId}`;
+          const has = st.thread.some((t) => t.id === id);
+          return { thread: has ? st.thread.map((t) => (t.id === id && t.kind === 'agent' ? { ...t, text: t.text + m.text } : t)) : [...st.thread, { id, kind: 'agent', text: m.text, ts: Date.now(), runId: m.runId }] };
+        });
+        break;
+      case 'agent_done': {
+        const served = (m.calls as { purpose: string; provider?: string }[]).map((c) => `${c.purpose}: ${c.provider ?? 'unknown'}`).join(', ');
+        set((st) => {
+          const id = `stream_${m.runId}`;
+          const has = st.thread.some((t) => t.id === id);
+          const item = { id, kind: 'agent' as const, text: m.reply, ts: Date.now(), runId: m.runId, served };
+          return { agentBusy: false, agentStatus: null, thread: has ? st.thread.map((t) => (t.id === id ? item : t)) : [...st.thread, item] };
+        });
+        break;
+      }
       case 'locks': set({ locks: m.locks }); break;
+      case 'analysis': void get().loadAnalyses(); break;
       case 'proposal':
         set((st) => ({ proposals: st.proposals.some((p) => p.id === m.proposal.id) ? st.proposals : [{ ...m.proposal, status: 'pending' }, ...st.proposals] }));
         push({ kind: 'proposal', proposalId: m.proposal.id });
@@ -97,6 +124,7 @@ export const useStore = create<State>()((set, get) => {
     conn: null, status: 'idle', edl: null, mode: 'copilot', sid: '', proposals: [], locks: [], thread: [],
     activeProposal: null, previewDiff: null, selection: null, playhead: 0, playing: false, zoom: 40, range: null,
     draft: '', tab: 'chat', toast: null, undoStack: [], redoStack: [], live: null,
+    agentBusy: false, agentStatus: null, analyses: {}, analyzing: null, settings: { trainingOptIn: false, trainingAvailable: false },
 
     set: (p) => set(p),
 
@@ -117,7 +145,7 @@ export const useStore = create<State>()((set, get) => {
       }
       localStorage.setItem('coda.conn', JSON.stringify(conn));
       const live = new Live(conn, {
-        open: () => { set({ status: 'online' }); void api.proposals(conn).then((r) => r.status === 200 && set({ proposals: r.json.proposals })); },
+        open: () => { set({ status: 'online' }); void api.settings(conn).then((r) => r.status === 200 && set({ settings: r.json })); void get().loadAnalyses(); void api.proposals(conn).then((r) => r.status === 200 && set({ proposals: r.json.proposals })); },
         close: () => set({ status: 'offline' }),
         message: onMessage,
       });
@@ -201,10 +229,40 @@ export const useStore = create<State>()((set, get) => {
     async sendToAgent(text) {
       const { conn, range } = get(); if (!conn || !text.trim()) return;
       push({ kind: 'user', text });
-      const r = await api.agent(conn, text, range);
-      if (r.status === 501) push({ kind: 'event', text: 'The agent is not connected yet (orchestration is the next build step). Use Dev tools, then "Simulate agent proposal", to try the Co-pilot flow.' });
-      else if (r.status === 200) push({ kind: 'agent', text: String(r.json?.reply ?? '') });
-      else push({ kind: 'event', text: r.json?.error ?? 'Agent request failed' });
+      set({ agentBusy: true, agentStatus: 'Sending...' });
+      try {
+        const r = await api.agent(conn, text, range);
+        if (r.status === 501) push({ kind: 'event', text: 'The agent has no model configured on this server yet. Add the Workers AI binding (or a keyed target in LLM_ROUTES), then redeploy.' });
+        else if (r.status !== 200) push({ kind: 'event', text: r.json?.error ?? 'Agent request failed' });
+        else if (!get().thread.some((t) => t.kind === 'agent' && t.runId === r.json.runId)) push({ kind: 'agent', text: String(r.json.reply ?? ''), runId: r.json.runId });
+      } catch {
+        push({ kind: 'event', text: 'Could not reach the agent. Check your connection and try again.' });
+      } finally {
+        set({ agentBusy: false, agentStatus: null });
+      }
+    },
+
+    async loadAnalyses() {
+      const conn = get().conn; if (!conn) return;
+      const r = await api.analyses(conn);
+      if (r.status === 200) set({ analyses: r.json.analyses });
+    },
+
+    async analyzeAsset(assetId) {
+      const conn = get().conn; if (!conn) return;
+      set({ analyzing: assetId });
+      try {
+        const r = await api.analyze(conn, assetId);
+        if (r.status === 200) get().say(`Analysis ready: ${r.json.analysis.pauses.length} pauses found.`);
+        else get().say(r.json?.error ?? 'Analysis failed', 'error');
+      } catch { get().say('Could not reach the server', 'error'); }
+      finally { set({ analyzing: null }); await get().loadAnalyses(); }
+    },
+
+    async setTraining(on) {
+      const conn = get().conn; if (!conn) return;
+      const r = await api.setSettings(conn, on);
+      if (r.status === 200) { set((s) => ({ settings: { ...s.settings, ...r.json } })); get().say(on ? 'Agent chats from this project will be saved encrypted for training.' : 'Training contribution turned off.'); }
     },
 
     async lockRange() {

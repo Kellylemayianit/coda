@@ -7,7 +7,7 @@
     "coda-web"
   ],
   "scripts": {
-    "test": "npm -w coda-edl run test && npm -w coda-web run test",
+    "test": "npm -w coda-edl run test && npm -w coda-api run test && npm -w coda-web run test",
     "typecheck": "npm -w coda-edl run typecheck && npm -w coda-api run typecheck && npm -w coda-web run typecheck",
     "build": "npm -w coda-web run build",
     "dev": "npm -w coda-api run dev",

@@ -98,12 +98,12 @@ Add to `wrangler.jsonc` (top level for production, and under `env.staging` for s
 ```
 The domain's DNS must be on Cloudflare. Redeploy.
 
-## 10. Connecting Nexura later
-The agent orchestration step will call Nexura from this Worker. If both Workers are in the same Cloudflare account, use a **service binding** instead of fetching the `workers.dev` URL (a Worker calling another Worker's `workers.dev` address can fail):
-```
-"services": [{ "binding": "NEXURA", "service": "nexura-core" }]
-```
-Then call `env.NEXURA.fetch(...)`. Store the Nexura developer key as a Coda secret (`NEXURA_KEY`), never in the browser.
+## 10. Models and speech (Workers AI)
+`wrangler.jsonc` already has the `ai` binding for both environments, so the agent's models and speech-to-text work after the first deploy with no keys to set. See `docs/AGENT.md` for the default routes, how to change them, and what to verify on a live deploy.
+
+- **Local development:** `ai` bindings run on Cloudflare, so `npm run dev` asks you to `npx wrangler login` and the calls use your account. To test everything else offline, run `bash coda-api/scripts/run-smoke.sh`, which uses a fake model server and a config without the binding.
+- **Optional secrets:** `CODA_TRAIN_PUBKEY` for the encrypted training log (`npx wrangler secret put CODA_TRAIN_PUBKEY --env staging`), and a key per extra OpenAI-compatible target you add to `LLM_ROUTES`.
+- **Budgets:** `AGENT_DAILY_CALLS`, `AGENT_MAX_ROUNDS` and `ANALYSIS_DAILY` are optional vars.
 
 ## 11. Why a Worker and not Pages
 The Worker already hosts the Durable Objects, so serving the frontend from it as static assets keeps one deploy, one URL, no CORS, and one set of secrets. Pages would add a second project and a cross-origin API. If you ever want the frontend separate, set `CODA_ORIGINS` on the Worker to its origin and deploy `coda-web/dist` anywhere.
@@ -111,6 +111,7 @@ The Worker already hosts the Durable Objects, so serving the frontend from it as
 ## 12. Troubleshooting
 | Symptom | Cause and fix |
 |---|---|
+| Chat says no model is configured | The `AI` binding is missing from the deployed config, or `LLM_ROUTES` removed every usable target. |
 | Connect screen says "Server has no CODA_API_KEY secret" | The secret was never set on that environment. Run the `secret put` command or re-run the deploy workflow. |
 | "Wrong API key" | You entered the other environment's key. |
 | `wrangler deploy` says the assets directory does not exist | Run `npm run build` first (CI does this for you). |
@@ -121,4 +122,4 @@ The Worker already hosts the Durable Objects, so serving the frontend from it as
 | Action fails at "Deploy" with an authentication error | The token is missing the Workers edit permission or targets another account. Recreate it with the template in step 2. |
 
 ## 13. Current limits
-One shared API key (no per-user accounts yet), no uploads or render worker (the Render button reports it is not connected), and the agent chat returns "not connected" until orchestration is built. Dev tools include a simulated agent proposal so the Co-pilot flow can be tried now.
+One shared API key (no per-user accounts yet), no uploads or render worker (the Render button reports it is not connected), and the agent and analysis depend on Workers AI (section 10). Dev tools include a simulated agent proposal so the Co-pilot flow can be tried now.

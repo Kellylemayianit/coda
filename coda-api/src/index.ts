@@ -2,6 +2,13 @@ import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 import { ProjectDO, type Env, type Done, type Fail } from './project';
+import { buildRouter, type LlmEnv } from './llm/config';
+import type { AiBinding } from './llm/workersai';
+import { runAgent, type AgentHost, type Mode } from './agent/orchestrator';
+import { sealRecord } from './agent/crypto';
+import { analyzeAsset } from './analysis/analyze';
+import { AudioError, type MediaBinding } from './analysis/audio';
+import type { Analysis } from 'coda-edl';
 
 export { ProjectDO };
 
@@ -149,8 +156,106 @@ app.get('/api/projects/:id/ws', async (c) => {
   return p.stub.fetch(c.req.raw);
 });
 
-// ---- agent chat: placeholder until the Nexura-backed orchestration exists ----
-app.post('/api/projects/:id/agent', (c) => c.json({ error: 'agent orchestration not connected yet' }, 501));
+// ---- settings (training opt-in) ----
+app.get('/api/projects/:id/settings', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  return c.json({ ...(await p.stub.getSettings()), trainingAvailable: !!c.env.CODA_TRAIN_PUBKEY });
+});
+app.put('/api/projects/:id/settings', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const b = z.object({ trainingOptIn: z.boolean().optional() }).safeParse(await c.req.json().catch(() => null));
+  if (!b.success) return bad(c, 'trainingOptIn must be true or false');
+  return c.json(await p.stub.setSettings(b.data));
+});
+// Ciphertext only. Decryption needs the private key, which never lives in this Worker.
+app.get('/api/projects/:id/training-export', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  return c.json({ records: await p.stub.exportTraining(Number(c.req.query('since') ?? 0) || 0, Number(c.req.query('limit') ?? 100) || 100) });
+});
+app.delete('/api/projects/:id/training', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  return c.json(await p.stub.deleteTraining());
+});
+
+// ---- agent chat: master/shadow orchestration ----
+app.post('/api/projects/:id/agent', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  if (!(await p.stub.exists())) return bad(c, 'project not found', 404);
+  const body = z.object({
+    message: z.string().min(1).max(4000),
+    range: z.object({ start: z.number().int().nonnegative(), end: z.number().int().positive() }).nullable().optional(),
+  }).safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return bad(c, body.error.issues[0]?.message ?? 'invalid body');
+
+  let llm;
+  try { llm = buildRouter(c.env as unknown as LlmEnv); }
+  catch (e) { return c.json({ error: `LLM_ROUTES is invalid: ${e instanceof Error ? e.message.slice(0, 200) : 'parse error'}` }, 500); }
+  if (!llm) return c.json({ error: 'No model is configured. Add the Workers AI binding ("ai" in wrangler.jsonc) or a keyed OpenAI-compatible target in LLM_ROUTES.' }, 501);
+
+  const runId = `run_${crypto.randomUUID().slice(0, 8)}`;
+  const limit = Number(c.env.AGENT_DAILY_CALLS ?? 100) || 100;
+  const host: AgentHost = {
+    getEdl: async () => (await p.stub.getEdl())!,
+    getMode: async () => (await p.stub.getMode()) as Mode,
+    getAnalyses: async () => (await p.stub.listAnalyses()) as unknown as Record<string, Analysis>,
+    spendCall: () => p.stub.agentSpend(limit),
+    emit: (ev) => { void p.stub.agentEmit(ev); },
+    propose: async (baseRev, ops, summary) => {
+      const r = (await p.stub.propose({ baseRev, ops, summary })) as unknown as {
+        ok: boolean; autoApplied?: boolean; proposalId?: string; proposal?: { id: string }; error?: { code: string; message: string };
+      };
+      if (!r.ok) return { ok: false, applied: false, error: { code: r.error?.code ?? 'ERROR', message: r.error?.message ?? 'unknown' } };
+      return { ok: true, applied: r.autoApplied === true, proposalId: r.proposal?.id ?? r.proposalId };
+    },
+  };
+  const mode = (await p.stub.getMode()) as Mode;
+  const history = await p.stub.agentTurns(6);
+  const result = await runAgent(
+    { llm, host, runId, config: { maxRounds: Number(c.env.AGENT_MAX_ROUNDS ?? 3) || 3, routes: { master: 'master', retry: 'master_retry', shadow: 'shadow' } } },
+    { message: body.data.message, range: body.data.range ?? null, history },
+  );
+  await p.stub.recordRun({ id: runId, mode, message: body.data.message, reply: result.reply, ok: result.ok, proposalId: result.proposalId, calls: result.calls });
+
+  // Opt-in, write-only training log: encrypted with a public key before it is stored.
+  if (c.env.CODA_TRAIN_PUBKEY && result.calls.length > 0 && (await p.stub.getSettings()).trainingOptIn) {
+    try {
+      const sealed = await sealRecord(c.env.CODA_TRAIN_PUBKEY, { runId, ts: Date.now(), mode, request: body.data.message, range: body.data.range ?? null, messages: result.messages, outcome: { ok: result.ok, code: result.code, reply: result.reply, ops: result.finalOps, applied: result.applied }, calls: result.calls });
+      await p.stub.saveTraining(runId, JSON.stringify(sealed));
+    } catch (e) { console.error('training log failed', e instanceof Error ? e.message : e); }
+  }
+  return c.json({ ok: result.ok, runId, reply: result.reply, code: result.code, proposalId: result.proposalId, applied: result.applied, calls: result.calls }, 200);
+});
+
+// ---- speech analysis: transcript and dead air ----
+app.get('/api/projects/:id/analysis', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  return c.json({ analyses: await p.stub.listAnalyses() });
+});
+app.get('/api/projects/:id/assets/:assetId/transcript', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const t = await p.stub.getTranscript(c.req.param('assetId'));
+  return t ? c.json(t) : bad(c, 'no analysis for this asset yet', 404);
+});
+app.post('/api/projects/:id/assets/:assetId/analyze', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const edl = await p.stub.getEdl(); if (!edl) return bad(c, 'project not found', 404);
+  const asset = edl.assets[c.req.param('assetId')];
+  if (!asset) return bad(c, 'asset not found', 404);
+  if (asset.kind === 'image') return c.json({ error: 'images have no speech to analyze' }, 422);
+  if (!c.env.AI) return c.json({ error: 'Workers AI is not bound on this server (add "ai" to wrangler.jsonc)' }, 501);
+  const body = z.object({ minGap: z.number().min(0.3).max(5).optional(), language: z.string().min(2).max(8).optional() }).safeParse(await c.req.json().catch(() => ({})));
+  if (!body.success) return bad(c, 'minGap must be 0.3 to 5 seconds');
+  if (!(await p.stub.agentSpend(Number(c.env.ANALYSIS_DAILY ?? 20) || 20, 'analysis'))) return c.json({ error: "This project has used today's analysis budget." }, 429);
+  try {
+    const { analysis, normalized } = await analyzeAsset({ AI: c.env.AI as unknown as AiBinding, MEDIA: c.env.MEDIA as MediaBinding | undefined }, asset, body.data);
+    await p.stub.saveAnalysis(asset.id, { ...analysis, spans: normalized.spans });
+    return c.json({ analysis });
+  } catch (e) {
+    const message = e instanceof AudioError || e instanceof Error ? e.message.slice(0, 300) : 'analysis failed';
+    await p.stub.saveAnalysis(asset.id, { assetId: asset.id, status: 'failed', pauses: [], error: message });
+    return c.json({ error: message }, e instanceof AudioError ? 422 : 502);
+  }
+});
 
 // ---- compile: placeholder until the render worker exists ----
 app.post('/api/projects/:id/compile', (c) => c.json({ error: 'render worker not connected yet' }, 501));
