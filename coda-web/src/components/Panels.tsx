@@ -20,12 +20,17 @@ export function AgentPanel() {
           }
           return <div key={t.id} className={`msg ${t.kind}`}>{t.text}{t.kind === 'agent' && t.served && <div className="mono mut served">served by {t.served}</div>}</div>;
         })}
-        {agentBusy && <div className="msg event" aria-live="polite">{agentStatus ?? 'Working...'}</div>}
+        {agentBusy && (
+          <div className="msg event" aria-live="polite">
+            <span className="wave" aria-hidden="true"><i /><i /><i /><i /></span>
+            <span>{agentStatus ?? 'Working...'}</span>
+          </div>
+        )}
       </div>
       <form className="composer" onSubmit={(e) => { e.preventDefault(); const text = draft; set({ draft: '' }); void sendToAgent(text); }}>
         <textarea rows={2} value={draft} placeholder="Ask Coda to edit, find or generate..." onChange={(e) => set({ draft: e.target.value })}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
-        <button className="btn go" type="submit" disabled={!draft.trim() || agentBusy}>Send</button>
+        <button className="btn go has-tip" data-tip="Send · Enter" type="submit" disabled={!draft.trim() || agentBusy}>Send</button>
       </form>
     </div>
   );
@@ -160,7 +165,7 @@ export function AssetsPanel() {
             {analyses[a.id]?.status === 'failed' && <div className="mono" style={{ color: 'var(--red)' }}>{analyses[a.id]!.error}</div>}
             <div className="row">
               <button className="btn sm" onClick={() => insert(a)}>Insert at playhead</button>
-              {a.kind !== 'image' && <button className="btn sm" disabled={analyzing === a.id} onClick={() => void analyzeAsset(a.id)}>{analyzing === a.id ? 'Analyzing...' : analyses[a.id]?.status === 'ready' ? 'Re-analyze' : 'Transcribe and find dead air'}</button>}
+              {a.kind !== 'image' && <button className="btn sm" disabled={analyzing === a.id} onClick={() => void analyzeAsset(a.id)}>{analyzing === a.id ? <><span className="wave" aria-hidden="true"><i /><i /><i /><i /></span> Analyzing...</> : analyses[a.id]?.status === 'ready' ? 'Re-analyze' : 'Transcribe and find dead air'}</button>}
             </div>
           </div>
         ))}

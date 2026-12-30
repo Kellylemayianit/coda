@@ -1,8 +1,8 @@
-import { applyOps, timelineEnd, type Analysis, type EDL, type Op } from 'coda-edl';
+import { applyOps, formatZodIssues, timelineEnd, type Analysis, type EDL, type Mode, type Op } from 'coda-edl';
 import { LlmError, type ChatMessage, type LlmPort } from '../llm/types';
 import { MASTER_SYSTEM, SHADOW_SYSTEM, ProposeEditArgs, VerdictSchema, describeTimeline, proposeEditTool, verdictFormat } from './prompt';
 
-export type Mode = 'manual' | 'copilot' | 'autopilot';
+export type { Mode };
 export interface CallInfo { purpose: 'master' | 'retry' | 'shadow'; route: string; provider?: string; callId?: string; tokens?: number }
 export type AgentEvent =
   | { type: 'agent_status'; runId: string; text: string }
@@ -77,7 +77,16 @@ export async function runAgent(
     calls.push({ purpose: round === 1 ? 'master' : 'retry', route, provider: res.provider, callId: res.callId, tokens: total(res.usage) });
 
     const tc = res.toolCalls.find((c) => c.function.name === 'propose_edit');
-    if (!tc) return finish({ ok: true, reply: res.text.trim() || 'I could not find anything to change.' });
+    if (!tc) {
+      if (res.toolCalls.length > 0) {
+        const names = res.toolCalls.map((c) => c.function.name || '(unnamed)').join(', ');
+        messages.push({ role: 'assistant', content: res.text || null, tool_calls: res.toolCalls });
+        lastProblem = `unknown tool call (${names})`;
+        messages.push({ role: 'tool', tool_call_id: res.toolCalls[0]!.id, content: `Unknown tool (${names}). Only propose_edit is available; call propose_edit or reply in plain text.` });
+        continue;
+      }
+      return finish({ ok: true, reply: res.text.trim() || 'I could not find anything to change.' });
+    }
 
     messages.push({ role: 'assistant', content: res.text || null, tool_calls: [tc] });
     const bounce = (why: string) => { lastProblem = why; messages.push({ role: 'tool', tool_call_id: tc.id, content: why }); };
@@ -86,7 +95,7 @@ export async function runAgent(
     try { parsed = ProposeEditArgs.safeParse(JSON.parse(tc.function.arguments)); }
     catch { bounce('The arguments were not valid JSON. Call propose_edit again with valid JSON.'); continue; }
     if (!parsed.success) {
-      bounce(`Invalid arguments: ${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'args'}: ${i.message}`).join('; ')}`);
+      bounce(`Invalid arguments: ${formatZodIssues(parsed.error.issues, 'args')}`);
       continue;
     }
     const { summary, ops } = parsed.data;
@@ -105,7 +114,10 @@ export async function runAgent(
     let concerns: string[] = [];
     if (mode === 'autopilot' || ops.some(destructive)) {
       await status('Checking the edit...');
-      const v = await review({ llm, host, config, runId, calls }, input.message, edl, dry.edl, ops, round);
+      const v = await review({ llm, host, config, runId, calls }, input.message, edl, dry.edl, ops);
+      if (v.budgetExhausted) {
+        return finish({ ok: false, code: 'BUDGET', reply: "This project has used today's agent budget. It resets tomorrow." });
+      }
       if (v.failed) {
         if (mode === 'autopilot') return finish({ ok: false, code: 'SHADOW_UNAVAILABLE', reply: 'I could not get the safety check, so nothing was applied.' });
       } else if (!v.approve) {
@@ -117,7 +129,7 @@ export async function runAgent(
 
     const outcome = await host.propose(edl.rev, ops, concerns.length ? `${summary} (reviewer concerns: ${concerns.join('; ')})` : summary);
     if (!outcome.ok) { bounce(`The edit could not be submitted: ${outcome.error?.code}: ${outcome.error?.message}`); continue; }
-    const reply = outcome.applied ? `Done: ${summary}` : `Proposed: ${summary}. Review it above and accept or reject.`;
+    const reply = outcome.applied ? `Done: ${summary}` : `Proposed: ${summary}. Review it below and accept or reject.`;
     return finish({ ok: true, reply: res.text.trim() ? `${res.text.trim()}\n\n${reply}` : reply, proposalId: outcome.proposalId, applied: outcome.applied, finalOps: ops });
   }
   return finish({ ok: false, code: 'EXHAUSTED', reply: `I could not produce a valid edit after ${config.maxRounds} attempts. Last problem: ${lastProblem}` });
@@ -125,9 +137,9 @@ export async function runAgent(
 
 async function review(
   d: { llm: LlmPort; host: AgentHost; config: AgentConfig; runId: string; calls: CallInfo[] },
-  request: string, before: EDL, after: EDL, ops: Op[], round: number,
-): Promise<{ approve: boolean; concerns: string[]; failed: boolean }> {
-  if (!(await d.host.spendCall())) return { approve: false, concerns: [], failed: true };
+  request: string, before: EDL, after: EDL, ops: Op[],
+): Promise<{ approve: boolean; concerns: string[]; failed: boolean; budgetExhausted?: boolean }> {
+  if (!(await d.host.spendCall())) return { approve: false, concerns: [], failed: true, budgetExhausted: true };
   const fps = before.fps.num / before.fps.den;
   const delta = timelineEnd(after) - timelineEnd(before);
   const content = [

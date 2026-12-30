@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { WorkersAiAdapter, parseWorkersResult, type AiBinding } from '../src/llm/workersai';
-import { buildRouter, loadRoutes, DEFAULT_ROUTES } from '../src/llm/config';
+import { buildRouter, getRouter, loadRoutes, DEFAULT_ROUTES } from '../src/llm/config';
 
 const args = { summary: 'x', ops: [{ op: 'set_volume', clipId: 'a', volume: 0.5 }] };
 const sse = (chunks: unknown[]) => new ReadableStream({ start(c) { const e = new TextEncoder(); for (const j of chunks) c.enqueue(e.encode(`data: ${JSON.stringify(j)}\n\n`)); c.enqueue(e.encode('data: [DONE]\n\n')); c.close(); } });
@@ -73,5 +73,16 @@ describe('route configuration', () => {
   it('rejects malformed overrides loudly', () => {
     expect(() => loadRoutes('{"master": []}')).toThrow();
     expect(() => loadRoutes('{"master":[{"type":"openai","model":"m","baseUrl":"http://x","keyEnv":"lower"}]}')).toThrow();
+  });
+  it('caches the router per isolate config and rebuilds when config changes', () => {
+    const envAi = { AI: ai(() => ({})) };
+    const r1 = getRouter(envAi);
+    const r2 = getRouter(envAi);
+    expect(r1).not.toBeNull();
+    expect(r2).toBe(r1);
+    const custom = JSON.stringify({ master: [{ type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_KEY', model: 'm' }] });
+    const r3 = getRouter({ LLM_ROUTES: custom, OPENROUTER_KEY: 'k' });
+    expect(r3).not.toBe(r1);
+    expect(getRouter({ LLM_ROUTES: custom })).toBeNull();
   });
 });

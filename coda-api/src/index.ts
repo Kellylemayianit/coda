@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 import { ProjectDO, type Env, type Done, type Fail } from './project';
-import { buildRouter, type LlmEnv } from './llm/config';
+import { getRouter, type LlmEnv } from './llm/config';
 import type { AiBinding } from './llm/workersai';
 import { runAgent, type AgentHost, type Mode } from './agent/orchestrator';
 import { sealRecord } from './agent/crypto';
@@ -188,7 +188,7 @@ app.post('/api/projects/:id/agent', async (c) => {
   if (!body.success) return bad(c, body.error.issues[0]?.message ?? 'invalid body');
 
   let llm;
-  try { llm = buildRouter(c.env as unknown as LlmEnv); }
+  try { llm = getRouter(c.env as unknown as LlmEnv); }
   catch (e) { return c.json({ error: `LLM_ROUTES is invalid: ${e instanceof Error ? e.message.slice(0, 200) : 'parse error'}` }, 500); }
   if (!llm) return c.json({ error: 'No model is configured. Add the Workers AI binding ("ai" in wrangler.jsonc) or a keyed OpenAI-compatible target in LLM_ROUTES.' }, 501);
 

@@ -1,5 +1,5 @@
 import { LlmError, type ChatRequest, type ChatResult, type LlmPort, type ToolCall } from './types';
-import { argString, normalizeCalls, readSse } from './openai';
+import { accumulateToolCallDeltas, normalizeCalls, readSse } from './openai';
 
 /** Cloudflare Workers AI through the AI binding: no API key, models hosted by Cloudflare. */
 export interface AiBinding { run(model: string, input: Record<string, unknown>): Promise<unknown> }
@@ -64,14 +64,7 @@ async function readWorkersStream(body: ReadableStream, onText?: (d: string) => v
     const d = j.choices?.[0]?.delta;
     const piece = typeof d?.content === 'string' ? d.content : typeof j.response === 'string' ? j.response : '';
     if (piece) { text += piece; onText?.(piece); }
-    for (const t of d?.tool_calls ?? []) {
-      const i = typeof t.index === 'number' ? t.index : 0;
-      const cur = byIndex.get(i) ?? { id: t.id ?? `call_${i}`, type: 'function' as const, function: { name: '', arguments: '' } };
-      if (t.id) cur.id = t.id;
-      if (t.function?.name) cur.function.name += t.function.name;
-      if (t.function?.arguments !== undefined) cur.function.arguments += argString(t.function.arguments);
-      byIndex.set(i, cur);
-    }
+    accumulateToolCallDeltas(byIndex, d?.tool_calls);
     if (Array.isArray(j.tool_calls)) whole.push(...normalizeCalls(j.tool_calls));
   });
   const toolCalls = byIndex.size ? [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]) : whole;

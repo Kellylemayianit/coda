@@ -6,11 +6,15 @@ export type ProposalPreview =
   | { ok: true; edl: EDL; diff: EdlDiff }
   | Extract<ApplyResult, { ok: false }>;
 
+/** Select either all proposal ops or the indexes requested by "accept selected". */
+export function selectProposalOps(proposal: Proposal, onlyOps?: number[]) {
+  return onlyOps ? proposal.ops.filter((_, i) => onlyOps.includes(i)) : proposal.ops;
+}
+
 /** Dry-run an agent proposal against the current EDL. Never mutates; the UI renders `diff` in amber. */
 export function previewProposal(current: EDL, proposal: Proposal, onlyOps?: number[]): ProposalPreview {
   const p = Proposal.parse(proposal);
-  const ops = onlyOps ? p.ops.filter((_, i) => onlyOps.includes(i)) : p.ops;
-  const r = applyOps(current, ops, { actor: 'agent', baseRev: p.baseRev });
+  const r = applyOps(current, selectProposalOps(p, onlyOps), { actor: 'agent', baseRev: p.baseRev });
   return r.ok ? { ok: true, edl: r.edl, diff: diffEdl(current, r.edl) } : r;
 }
 
@@ -21,6 +25,5 @@ export function previewProposal(current: EDL, proposal: Proposal, onlyOps?: numb
  */
 export function acceptProposal(current: EDL, proposal: Proposal, onlyOps?: number[]): ApplyResult {
   const p = Proposal.parse(proposal);
-  const ops = onlyOps ? p.ops.filter((_, i) => onlyOps.includes(i)) : p.ops;
-  return applyOps(current, ops, { actor: 'agent', baseRev: p.baseRev });
+  return applyOps(current, selectProposalOps(p, onlyOps), { actor: 'agent', baseRev: p.baseRev });
 }

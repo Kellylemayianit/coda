@@ -28,6 +28,39 @@ export function loadRoutes(raw?: string): RoutesConfig {
   return { ...DEFAULT_ROUTES, ...parsed };
 }
 
+let cachedKey: string | null = null;
+let cachedRouter: LlmRouter | null = null;
+let cachedAi: AiBinding | undefined;
+
+function routerCacheKey(env: LlmEnv): string {
+  const cfg = loadRoutes(env.LLM_ROUTES);
+  const parts: string[] = [env.LLM_ROUTES ?? '', env.AI ? 'ai:1' : 'ai:0'];
+  for (const list of Object.values(cfg)) {
+    for (const t of list) {
+      if (t.type === 'openai') {
+        const v = env[t.keyEnv];
+        parts.push(`${t.keyEnv}:${typeof v === 'string' && v ? v.length : 0}`);
+      }
+    }
+  }
+  return parts.join('|');
+}
+
+/**
+ * Returns a module-scoped router cached per Worker isolate so cooldowns and RPM limits persist across requests.
+ * Rebuilds automatically if route config, AI binding identity, or key presence changes.
+ */
+export function getRouter(env: LlmEnv, fetcher?: Fetcher): LlmRouter | null {
+  if (fetcher) return buildRouter(env, fetcher);
+  const key = routerCacheKey(env);
+  if (key === cachedKey && env.AI === cachedAi) return cachedRouter;
+  const router = buildRouter(env);
+  cachedKey = key;
+  cachedAi = env.AI;
+  cachedRouter = router;
+  return router;
+}
+
 /** Builds the router. Returns null when no usable model exists (no AI binding and no keyed OpenAI-compatible target). */
 export function buildRouter(env: LlmEnv, fetcher: Fetcher = { fetch: (u, i) => fetch(u, i) }): LlmRouter | null {
   const cfg = loadRoutes(env.LLM_ROUTES);

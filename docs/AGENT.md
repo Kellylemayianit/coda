@@ -19,7 +19,7 @@ Limits: 3 model rounds per message (`AGENT_MAX_ROUNDS`), a per-project daily cal
 - `types.ts`: the whole contract (`LlmPort.chat`): messages, tools, optional streaming, JSON-schema responses.
 - `workersai.ts`: Workers AI through the `AI` binding. No API key. Handles both response shapes Workers AI models use, and both tool formats (`toolFormat: "openai"` or `"flat"` per target) and can switch streaming off per model.
 - `openai.ts`: any OpenAI-compatible endpoint (OpenRouter, NVIDIA, Google's compatibility layer, Workers AI's REST endpoint, a local server).
-- `router.ts`: maps a route to an ordered list of models. Falls through on 429, 5xx, unknown model and bad tool support; remembers cooldowns (honouring `Retry-After`); applies optional per-model `rpm`; never switches model once text has started streaming. State is per Worker instance (best effort); move it into a small Durable Object if you need exact global limits.
+- `router.ts`: maps a route to an ordered list of models. Falls through on 429, 5xx, unknown model and bad tool support; remembers cooldowns (honouring `Retry-After`); applies optional per-model `rpm`; never switches model once text has started streaming. `config.ts` caches the router per Worker isolate (keyed by route config, `AI` binding, and key presence) so guard state persists across requests on that isolate; move it into a small Durable Object if you need exact global limits.
 - `config.ts`: defaults and the `LLM_ROUTES` override.
 
 Default routes use three different model families so the editor, the retry and the reviewer do not share blind spots:

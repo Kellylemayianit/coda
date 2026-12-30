@@ -6,7 +6,8 @@
  */
 const b64 = (buf: ArrayBuffer | Uint8Array) => {
   const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  let s = ''; for (const x of u) s += String.fromCharCode(x);
+  let s = ''; const step = 0x8000;
+  for (let i = 0; i < u.length; i += step) s += String.fromCharCode(...u.subarray(i, i + step));
   return btoa(s);
 };
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));

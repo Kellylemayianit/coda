@@ -1,8 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  applyOps, acceptProposal, previewProposal, createEmptyEdl, diffEdl, Proposal,
-  type EDL, type Actor, type ApplyResult, type Changes,
+  applyOps, acceptProposal, previewProposal, selectProposalOps, createEmptyEdl, diffEdl, formatZodIssues, Proposal,
+  type EDL, type Actor, type ApplyResult, type Changes, type Mode,
 } from 'coda-edl';
+
+export type { Mode };
 
 export interface Env {
   PROJECT: DurableObjectNamespace<ProjectDO>;
@@ -18,7 +20,6 @@ export interface Env {
   CODA_TRAIN_PUBKEY?: string;
   [secret: string]: unknown;
 }
-export type Mode = 'manual' | 'copilot' | 'autopilot';
 export type Fail = { ok: false; error: { code: string; message: string; opIndex: number; currentRev: number }; edl: EDL };
 export type Done = { ok: true; rev: number; changes: Changes; edl: EDL };
 type Lock = { id: string; owner: string; start: number; end: number; trackIds: string[]; expires: number };
@@ -98,8 +99,7 @@ export class ProjectDO extends DurableObject<Env> {
     const id = `prop_${crypto.randomUUID().slice(0, 8)}`;
     const parsed = Proposal.safeParse({ id, baseRev: input.baseRev, ops: input.ops, summary: input.summary });
     if (!parsed.success) {
-      const message = parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'proposal'}: ${i.message}`).join('; ');
-      return this.fail(cur, 'INVALID_OP', message);
+      return this.fail(cur, 'INVALID_OP', formatZodIssues(parsed.error.issues, 'proposal'));
     }
     this.ctx.storage.sql.exec(`INSERT INTO proposals(id, ts, status, data) VALUES(?,?,?,?)`, id, Date.now(), 'pending', JSON.stringify(parsed.data));
     this.broadcast({ type: 'proposal', proposal: parsed.data });
@@ -124,7 +124,7 @@ export class ProjectDO extends DurableObject<Env> {
     if (!p) return this.fail(cur, 'NOT_FOUND', `proposal ${id} not found`);
     if (p.status !== 'pending') return this.fail(cur, 'NOT_PENDING', `proposal ${id} is already ${p.status}`);
     if (this.mode === 'manual') return this.fail(cur, 'MODE_MANUAL', 'agent edits are disabled in manual mode');
-    const ops = onlyOps ? p.proposal.ops.filter((_, i) => onlyOps.includes(i)) : p.proposal.ops;
+    const ops = selectProposalOps(p.proposal, onlyOps);
     const res = this.finish(cur, acceptProposal(cur, p.proposal, onlyOps), 'agent', ops, `proposal ${id}${p.proposal.summary ? ': ' + p.proposal.summary : ''}`);
     if (res.ok) this.setProposalStatus(id, 'accepted');
     return res;

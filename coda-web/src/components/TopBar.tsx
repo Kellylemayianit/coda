@@ -12,28 +12,40 @@ export function TopBar() {
   const [dev, setDev] = useState(false);
   if (!edl || !conn) return null;
   const render = async () => { const r = await api.compile(conn); say(r.json?.error ?? 'Render started', r.status === 200 ? 'info' : 'error'); };
+  const modeIndex = Math.max(0, MODES.findIndex((m) => m.id === mode));
   return (
     <header className="topbar">
       <strong className="brand">coda</strong>
       <span className="mut hide-sm">/ {conn.project}</span>
       <span className="chip mono">rev {edl.rev}</span>
-      <span className={`dot ${status === 'online' ? 'on' : status === 'connecting' ? 'warn' : 'off'}`} title={status} />
+      <span className={`dot ${status === 'online' ? 'on beacon' : status === 'connecting' ? 'warn' : 'off'}`} title={status} />
       <span className="mut hide-sm">{status}</span>
       <span className="grow" />
-      <button className="btn sm" onClick={() => void undo()} disabled={!undoStack.length}>Undo</button>
-      <button className="btn sm" onClick={() => void redo()} disabled={!redoStack.length}>Redo</button>
+      <button className="btn sm has-tip" data-tip="Undo · ⌘Z" onClick={() => void undo()} disabled={!undoStack.length}>Undo</button>
+      <button className="btn sm has-tip" data-tip="Redo · ⇧⌘Z" onClick={() => void redo()} disabled={!redoStack.length}>Redo</button>
       <div className="seg" role="group" aria-label="Agent mode">
-        {MODES.map((m) => <button key={m.id} className={mode === m.id ? 'on' : ''} onClick={() => void setMode(m.id)}>{m.label}</button>)}
+        <div className="seg-pill" style={{ transform: `translateX(${modeIndex * 100}%)` }} aria-hidden="true" />
+        {MODES.map((m) => (
+          <button key={m.id} type="button" className={mode === m.id ? 'on' : ''} aria-pressed={mode === m.id} onClick={() => void setMode(m.id)}>{m.label}</button>
+        ))}
       </div>
       <div className="menu">
         <button className="btn sm" onClick={() => setDev(!dev)}>More</button>
         {dev && (
           <div className="menu-pop" onClick={() => setDev(false)}>
             <button className="btn sm" onClick={() => void simulateProposal(sampleProposalOps(edl))}>Dev: simulate agent proposal</button>
-            <label className="train" onClick={(e) => e.stopPropagation()}>
-              <input type="checkbox" checked={settings.trainingOptIn} disabled={!settings.trainingAvailable} onChange={(e) => void setTraining(e.target.checked)} />
-              <span>Contribute agent chats to training<span className="mut"> (encrypted, write-only){settings.trainingAvailable ? '' : ' - not configured on this server'}</span></span>
-            </label>
+            <div className="train" onClick={(e) => e.stopPropagation()}>
+              <span className="train-copy">Contribute agent chats to training<span className="mut"> (encrypted, write-only){settings.trainingAvailable ? '' : ' - not configured on this server'}</span></span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.trainingOptIn}
+                aria-label="Contribute agent chats to training"
+                className="switch"
+                disabled={!settings.trainingAvailable}
+                onClick={() => void setTraining(!settings.trainingOptIn)}
+              />
+            </div>
             <button className="btn sm" onClick={() => void render()}>Render master</button>
             <button className="btn sm" onClick={disconnect}>Disconnect</button>
           </div>

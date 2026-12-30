@@ -1,4 +1,5 @@
 import type { EDL, Clip } from './schema';
+import { timelineEnd } from './engine';
 
 export interface ClipChange { id: string; trackId: string; fields: string[] }
 export interface EdlDiff {
@@ -14,12 +15,10 @@ const index = (e: EDL) => {
   for (const t of e.tracks) for (const clip of t.clips) m.set(clip.id, { trackId: t.id, clip });
   return m;
 };
-const end = (e: EDL) => Math.max(0, ...e.tracks.flatMap((t) => t.clips.map((c) => c.start + c.duration)));
-
 /** Clip-level diff for the review UI ("3 changes ready") and for explaining a proposal to the agent. */
 export function diffEdl(before: EDL, after: EDL): EdlDiff {
   const a = index(before), b = index(after);
-  const diff: EdlDiff = { added: [], removed: [], changed: [], runtimeDelta: end(after) - end(before) };
+  const diff: EdlDiff = { added: [], removed: [], changed: [], runtimeDelta: timelineEnd(after) - timelineEnd(before) };
   for (const [id, x] of b) {
     const y = a.get(id);
     if (!y) { diff.added.push({ id, trackId: x.trackId, start: x.clip.start, duration: x.clip.duration }); continue; }

@@ -51,12 +51,12 @@ export function Preview() {
         )}
       </div>
       <div className="transport">
-        <button className="btn sm" onClick={() => set({ playing: !playing })}>{playing ? 'Pause' : 'Play'}</button>
+        <button className="btn sm has-tip" data-tip="Play / Pause · Space" onClick={() => set({ playing: !playing })}>{playing ? 'Pause' : 'Play'}</button>
         <span className="mono">{toTimecode(playhead, fps)}</span>
         <span className="mono mut">/ {toTimecode(timelineEnd(edl), fps)}</span>
         <span style={{ flex: 1 }} />
-        <button className="btn sm" onClick={() => set({ zoom: Math.max(6, zoom / 1.25) })} aria-label="Zoom out">-</button>
-        <button className="btn sm" onClick={() => set({ zoom: Math.min(400, zoom * 1.25) })} aria-label="Zoom in">+</button>
+        <button className="btn sm has-tip" data-tip="Zoom out · -" onClick={() => set({ zoom: Math.max(6, zoom / 1.25) })} aria-label="Zoom out">-</button>
+        <button className="btn sm has-tip" data-tip="Zoom in · +" onClick={() => set({ zoom: Math.min(400, zoom * 1.25) })} aria-label="Zoom in">+</button>
       </div>
     </div>
   );

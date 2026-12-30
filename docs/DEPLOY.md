@@ -122,4 +122,4 @@ The Worker already hosts the Durable Objects, so serving the frontend from it as
 | Action fails at "Deploy" with an authentication error | The token is missing the Workers edit permission or targets another account. Recreate it with the template in step 2. |
 
 ## 13. Current limits
-One shared API key (no per-user accounts yet), no uploads or render worker (the Render button reports it is not connected), and the agent and analysis depend on Workers AI (section 10). Dev tools include a simulated agent proposal so the Co-pilot flow can be tried now.
+One shared API key (no per-user accounts yet; WebSocket `?actor=` and lock deletion trust the caller), no uploads or render worker (the Render button reports `501`), speech analysis works directly on audio only unless the `MEDIA` binding is enabled (25 MB raw / base64 Worker memory ceiling), no audio or image playback in the preview yet, chat and undo history reset on UI reload, and the agent and analysis depend on live Workers AI verification (section 10). Dev tools include a simulated agent proposal so the Co-pilot flow can be tried now.

@@ -2,7 +2,7 @@
 
 The data contract for Coda: the Edit Decision List (EDL), the only operations that may change it,
 conflict rules, diffs and agent proposals. Pure TypeScript, no I/O, so it runs unchanged inside the
-project Durable Object, the MCP server, the render worker and the browser.
+project Durable Object and the browser (and is designed for the planned MCP server and render worker).
 
 ## Use
 

@@ -105,6 +105,19 @@ describe('agent orchestration', () => {
     expect(await run(nx, fakeHost({ mode: 'copilot', budget: 0 }))).toMatchObject({ code: 'BUDGET' });
     expect(nx.seen).toHaveLength(0);
   });
+  it('reports BUDGET (not SHADOW_UNAVAILABLE) when the daily budget runs out before the safety review', async () => {
+    const nx = fakeLlm((c) => (c.route === 'shadow' ? approve : { tool: { args: cut } }));
+    const r = await run(nx, fakeHost({ mode: 'autopilot', budget: 1 }));
+    expect(r).toMatchObject({ ok: false, code: 'BUDGET' });
+    expect(nx.seen.map((c) => c.route)).toEqual(['master']);
+  });
+  it('bounces unknown tool names back to retry instead of silently succeeding', async () => {
+    const nx = fakeLlm((_c, n) => ({ tool: { name: n === 1 ? 'wrong_tool' : 'propose_edit', args: volume } }));
+    const r = await run(nx, fakeHost({ mode: 'copilot' }));
+    expect(r).toMatchObject({ ok: true, proposalId: 'prop_1' });
+    expect(nx.seen.map((c) => c.route)).toEqual(['master', 'master_retry']);
+    expect(JSON.stringify(nx.seen[1]!.body.messages)).toContain('Unknown tool (wrong_tool)');
+  });
   it('re-plans when the user edits the timeline while the model is thinking', async () => {
     const nx = fakeLlm(() => ({ tool: { args: volume } }));
     const h = fakeHost({

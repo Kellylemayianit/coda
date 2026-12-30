@@ -107,6 +107,8 @@ export const Proposal = z.object({
   status: z.enum(['pending', 'accepted', 'rejected']).default('pending'),
 });
 
+export const Mode = z.enum(['manual', 'copilot', 'autopilot']);
+export type Mode = z.infer<typeof Mode>;
 export type EDL = z.infer<typeof EDL>;
 export type Asset = z.infer<typeof Asset>;
 export type Track = z.infer<typeof Track>;

@@ -44,7 +44,22 @@ export function normalizeCalls(raw: unknown): ToolCall[] {
     function: { name: String(c?.function?.name ?? c?.name ?? ''), arguments: argString(c?.function?.arguments ?? c?.arguments) },
   }));
 }
-export const argString = (a: unknown): string => (typeof a === 'string' ? a : JSON.stringify(a ?? {}));
+export function argString(a: unknown): string { return typeof a === 'string' ? a : JSON.stringify(a ?? {}); }
+
+/** Merge streamed OpenAI-style tool call delta chunks into an index-keyed map. */
+export function accumulateToolCallDeltas(calls: Map<number, ToolCall>, deltas: unknown): void {
+  if (!Array.isArray(deltas)) return;
+  for (const t of deltas as any[]) {
+    const i = typeof t?.index === 'number' ? t.index : 0;
+    const cur = calls.get(i) ?? { id: t?.id ?? `call_${i}`, type: 'function' as const, function: { name: '', arguments: '' } };
+    if (t?.id) cur.id = t.id;
+    if (t?.function?.name) cur.function.name += t.function.name;
+    if (t?.function?.arguments !== undefined) {
+      cur.function.arguments += argString(t.function.arguments);
+    }
+    calls.set(i, cur);
+  }
+}
 
 /** Parse an SSE body line by line. Calls `onData` with each JSON payload. */
 export async function readSse(res: Response, onData: (j: any) => void): Promise<void> {
@@ -73,14 +88,7 @@ async function readOpenAIStream(res: Response, onText?: (d: string) => void): Pr
     if (j.usage) usage = j.usage;
     const d = j.choices?.[0]?.delta; if (!d) return;
     if (typeof d.content === 'string' && d.content) { text += d.content; onText?.(d.content); }
-    for (const t of d.tool_calls ?? []) {
-      const i = typeof t.index === 'number' ? t.index : 0;
-      const cur = calls.get(i) ?? { id: t.id ?? `call_${i}`, type: 'function' as const, function: { name: '', arguments: '' } };
-      if (t.id) cur.id = t.id;
-      if (t.function?.name) cur.function.name += t.function.name;
-      if (typeof t.function?.arguments === 'string') cur.function.arguments += t.function.arguments;
-      calls.set(i, cur);
-    }
+    accumulateToolCallDeltas(calls, d.tool_calls);
   });
   return { text, toolCalls: [...calls.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]), usage };
 }

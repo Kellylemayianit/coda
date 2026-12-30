@@ -278,11 +278,15 @@ function run(s: State, op: Op) {
  * Apply a batch of ops atomically. Input ops are validated here, so raw LLM output can be passed straight in.
  * One successful batch = exactly one new revision. Any failure leaves the input EDL untouched.
  */
+/** Format up to `max` Zod validation issues into one concise message. */
+export function formatZodIssues(issues: readonly { path: PropertyKey[]; message: string }[], fallback = 'input', max = 3): string {
+  return issues.slice(0, max).map((i) => `${i.path.join('.') || fallback}: ${i.message}`).join('; ');
+}
+
 export function applyOps(edl: EDL, rawOps: unknown[], ctx: ApplyContext): ApplyResult {
   const parsed = z.array(Op).min(1).max(200).safeParse(rawOps);
   if (!parsed.success) {
-    const msg = parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'ops'}: ${i.message}`).join('; ');
-    return { ok: false, error: { code: 'INVALID_OP', message: msg, opIndex: -1, currentRev: edl.rev } };
+    return { ok: false, error: { code: 'INVALID_OP', message: formatZodIssues(parsed.error.issues, 'ops'), opIndex: -1, currentRev: edl.rev } };
   }
   const work = structuredClone(edl);
   const newRev = edl.rev + 1;

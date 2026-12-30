@@ -17,7 +17,7 @@ export function Connect() {
           <input value={project} onChange={(e) => setProject(e.target.value)} pattern="[A-Za-z0-9_\-]{1,64}" required /></label>
         <label className="fld col"><span className="mut">API key</span>
           <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" required /></label>
-        <button className="btn go" type="submit" disabled={busy || !key.trim()}>{busy ? 'Connecting...' : 'Open project'}</button>
+        <button className="btn go" type="submit" disabled={busy || !key.trim()}>{busy ? <><span className="spin" aria-hidden="true" /> Connecting...</> : 'Open project'}</button>
       </form>
     </div>
   );
