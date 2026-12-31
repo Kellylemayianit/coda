@@ -175,7 +175,8 @@ textarea{resize:vertical}
   .left,.right{order:2;border:0;overflow:visible;flex:none}
   .left,.right>div{display:none}
   .app[data-tab=chat] .left{display:flex}
-  .app[data-tab=edit] [data-pane=edit],.app[data-tab=assets] [data-pane=assets],.app[data-tab=crew] [data-pane=crew]{display:block}
+  .app[data-tab=edit] [data-pane=edit],.app[data-tab=assets] [data-pane=assets],.app[data-tab=render] [data-pane=render]{display:block}
+  .crew-pane{display:none!important}
   .thread{max-height:46vh}
   .tl-scroll{height:210px}
   .rangebar{left:8px;right:8px;bottom:var(--tl-h,210px)}
@@ -191,3 +192,8 @@ textarea{resize:vertical}
 .served{margin-top:6px;font-size:10.5px}
 .train{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:6px 4px;font-size:12px;cursor:pointer}
 .train-copy{flex:1;line-height:1.35}
+
+.bar-track{height:6px;background:var(--bg);border-radius:3px;overflow:hidden}
+.bar-fill{height:100%;background:var(--mint);transition:width .3s}
+.job.failed{border-color:var(--red)} .job.done{border-color:var(--mint)} .job.awaiting_approval{border-color:var(--amber)} .job.canceled{opacity:.6}
+.job a{color:var(--mint)}

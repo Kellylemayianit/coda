@@ -16,6 +16,7 @@ cat > .dev.vars <<VARS
 CODA_API_KEY=dev-secret
 FAKE_KEY=test-key
 AGENT_DAILY_CALLS=8
+RUNNER_TOKEN=runner-secret
 CODA_TRAIN_PUBKEY=$PUB
 LLM_ROUTES=$ROUTES
 VARS
@@ -37,4 +38,7 @@ cleanup() {
 trap cleanup EXIT
 for i in $(seq 1 90); do curl -s localhost:8788/health | grep -q ok && break; sleep 1; done
 curl -s localhost:8788/health | grep -q ok || { echo "worker did not start"; tail -20 "$TMP_DIR/wd.log"; exit 1; }
-BASE=http://127.0.0.1:8788 KEY=dev-secret TRAIN_PRIVATE_KEY_FILE="$PRIV_FILE" node scripts/agent-smoke.mjs
+export BASE=http://127.0.0.1:8788 KEY=dev-secret RUNNER_TOKEN=runner-secret
+TRAIN_PRIVATE_KEY_FILE="$PRIV_FILE" node scripts/agent-smoke.mjs
+node scripts/render-smoke.mjs
+node scripts/e2e-render.mjs

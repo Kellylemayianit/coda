@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  applyOps, acceptProposal, previewProposal, selectProposalOps, createEmptyEdl, diffEdl, formatZodIssues, Proposal,
-  type EDL, type Actor, type ApplyResult, type Changes, type Mode,
+  applyOps, acceptProposal, previewProposal, selectProposalOps, createEmptyEdl, diffEdl, compilePlan, formatZodIssues, Proposal,
+  type EDL, type Actor, type ApplyResult, type Changes, type Mode, type Quality, type PlanProblem, type RenderPlan,
 } from 'coda-edl';
 
 export type { Mode };
@@ -9,6 +9,8 @@ export type { Mode };
 export interface Env {
   PROJECT: DurableObjectNamespace<ProjectDO>;
   CODA_API_KEY?: string; CODA_ORIGINS?: string;
+  /** Secret for the render runner. It can only reach /runner/ routes; the user API key cannot. */
+  RUNNER_TOKEN?: string;
   /** Workers AI binding: runs the agent's models and speech-to-text with no API key. */
   AI?: Ai;
   /** Optional Media Transformations binding: extracts the audio track from video files for transcription. */
@@ -22,8 +24,17 @@ export interface Env {
 }
 export type Fail = { ok: false; error: { code: string; message: string; opIndex: number; currentRev: number }; edl: EDL };
 export type Done = { ok: true; rev: number; changes: Changes; edl: EDL };
+type RenderRow = { id: string; ts: number; updated: number; kind: Quality; status: RenderStatus; plan_hash: string; plan: string; rev: number; progress: number; message: string | null; runner: string | null; lease_expires: number | null; lease_sec: number; attempts: number; output: string | null; error: string | null; requested_by: string; warnings: string };
 type Lock = { id: string; owner: string; start: number; end: number; trackIds: string[]; expires: number };
 type Session = { sid: string; actor: Actor };
+export type RenderStatus = 'awaiting_approval' | 'queued' | 'running' | 'done' | 'failed' | 'canceled';
+export interface RenderJob {
+  id: string; kind: Quality; status: RenderStatus; progress: number; message: string | null; rev: number; attempts: number;
+  createdAt: number; updatedAt: number; requestedBy: string; runner: string | null;
+  output: { uri: string; bytes?: number; durationSec?: number; hasAudio?: boolean } | null; error: string | null; warnings: PlanProblem[];
+}
+export type RenderResult<T = object> = ({ ok: true } & T) | { ok: false; code: string; message: string; problems?: PlanProblem[] };
+const MAX_ATTEMPTS = 3;
 
 const MAX_REVISIONS = 200;
 const LOCK_TTL_DEFAULT = 60_000;
@@ -46,6 +57,7 @@ export class ProjectDO extends DurableObject<Env> {
       sql.exec(`CREATE TABLE IF NOT EXISTS revisions (rev INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL, label TEXT, ops TEXT NOT NULL, snapshot TEXT NOT NULL)`);
       sql.exec(`CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL)`);
       sql.exec(`CREATE TABLE IF NOT EXISTS locks (id TEXT PRIMARY KEY, owner TEXT NOT NULL, t_start INTEGER NOT NULL, t_end INTEGER NOT NULL, track_ids TEXT NOT NULL, expires INTEGER NOT NULL)`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS render_jobs (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, updated INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, plan_hash TEXT NOT NULL, plan TEXT NOT NULL, rev INTEGER NOT NULL, progress REAL NOT NULL DEFAULT 0, message TEXT, runner TEXT, lease_expires INTEGER, lease_sec INTEGER NOT NULL DEFAULT 90, attempts INTEGER NOT NULL DEFAULT 0, output TEXT, error TEXT, requested_by TEXT NOT NULL, warnings TEXT NOT NULL DEFAULT '[]')`);
       sql.exec(`CREATE TABLE IF NOT EXISTS analysis (asset_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, data TEXT NOT NULL)`);
       sql.exec(`CREATE TABLE IF NOT EXISTS agent_budget (day TEXT PRIMARY KEY, used INTEGER NOT NULL)`);
       sql.exec(`CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, mode TEXT NOT NULL, message TEXT NOT NULL, reply TEXT NOT NULL, ok INTEGER NOT NULL, proposal_id TEXT, calls TEXT NOT NULL)`);
@@ -284,13 +296,13 @@ export class ProjectDO extends DurableObject<Env> {
     sql.exec(`DELETE FROM agent_runs WHERE ts < ?`, Date.now() - 30 * 24 * 3600 * 1000);
   }
 
-  getSettings(): { trainingOptIn: boolean } {
+  getSettings(): { trainingOptIn: boolean; requireReview: boolean } {
     const v = this.ctx.storage.sql.exec<{ value: string }>(`SELECT value FROM state WHERE key = 'settings'`).toArray()[0]?.value;
-    const s = v ? (JSON.parse(v) as { trainingOptIn?: boolean }) : {};
-    return { trainingOptIn: s.trainingOptIn === true };
+    const s = v ? (JSON.parse(v) as { trainingOptIn?: boolean; requireReview?: boolean }) : {};
+    return { trainingOptIn: s.trainingOptIn === true, requireReview: s.requireReview !== false };
   }
 
-  setSettings(patch: { trainingOptIn?: boolean }): { trainingOptIn: boolean } {
+  setSettings(patch: { trainingOptIn?: boolean; requireReview?: boolean }): { trainingOptIn: boolean; requireReview: boolean } {
     const next = { ...this.getSettings(), ...patch };
     this.ctx.storage.sql.exec(`INSERT INTO state(key,value) VALUES('settings',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, JSON.stringify(next));
     return next;
@@ -310,6 +322,124 @@ export class ProjectDO extends DurableObject<Env> {
   deleteTraining(): { deleted: number } {
     const n = this.ctx.storage.sql.exec(`DELETE FROM training_log RETURNING id`).toArray().length;
     return { deleted: n };
+  }
+
+  // ---------- render jobs ----------
+  /**
+   * Compile the timeline into a render plan and queue it. A master waits for approval when the project requires review.
+   * The same content never renders twice: an identical queued, running or finished job is returned instead (unless force).
+   */
+  createRender(input: { kind: Quality; by: string; force?: boolean }): RenderResult<{ job: RenderJob; reused: boolean }> {
+    const edl = this.need();
+    const c = compilePlan(edl, { quality: input.kind });
+    if (!c.ok) {
+      const first = c.problems.find((p) => p.severity === 'error');
+      return { ok: false, code: 'PLAN_INVALID', message: first?.message ?? 'The timeline cannot be rendered yet.', problems: c.problems };
+    }
+    const sql = this.ctx.storage.sql;
+    if (!input.force) {
+      const same = sql.exec<RenderRow>(`SELECT * FROM render_jobs WHERE plan_hash = ? AND kind = ? AND status IN ('awaiting_approval','queued','running','done') ORDER BY ts DESC LIMIT 1`, c.hash, input.kind).toArray()[0];
+      if (same) return { ok: true, job: this.rowToJob(same), reused: true };
+    }
+    const id = `job_${crypto.randomUUID().slice(0, 8)}`;
+    const status: RenderStatus = input.kind === 'master' && this.getSettings().requireReview ? 'awaiting_approval' : 'queued';
+    const now = Date.now();
+    sql.exec(`INSERT INTO render_jobs(id, ts, updated, kind, status, plan_hash, plan, rev, requested_by, warnings) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+      id, now, now, input.kind, status, c.hash, JSON.stringify(c.plan), edl.rev, input.by, JSON.stringify(c.problems));
+    sql.exec(`DELETE FROM render_jobs WHERE ts < ?`, now - 30 * 24 * 3600 * 1000);
+    return { ok: true, job: this.emitJob(id)!, reused: false };
+  }
+
+  listRenders(limit = 20): RenderJob[] {
+    return this.ctx.storage.sql.exec<RenderRow>(`SELECT * FROM render_jobs ORDER BY ts DESC LIMIT ?`, Math.min(limit, 100)).toArray().map((r) => this.rowToJob(r));
+  }
+
+  getRender(id: string): RenderJob | null {
+    const r = this.renderRow(id);
+    return r ? this.rowToJob(r) : null;
+  }
+
+  approveRender(id: string): RenderResult<{ job: RenderJob }> {
+    const r = this.renderRow(id);
+    if (!r) return { ok: false, code: 'NOT_FOUND', message: 'job not found' };
+    if (r.status !== 'awaiting_approval') return { ok: false, code: 'NOT_AWAITING', message: `job is ${r.status}, not waiting for approval` };
+    this.setJob(id, { status: 'queued', message: 'Approved' });
+    return { ok: true, job: this.emitJob(id)! };
+  }
+
+  cancelRender(id: string): RenderResult<{ job: RenderJob }> {
+    const r = this.renderRow(id);
+    if (!r) return { ok: false, code: 'NOT_FOUND', message: 'job not found' };
+    if (!['awaiting_approval', 'queued', 'running'].includes(r.status)) return { ok: false, code: 'NOT_CANCELABLE', message: `job is already ${r.status}` };
+    this.setJob(id, { status: 'canceled', message: 'Canceled', lease_expires: null });
+    return { ok: true, job: this.emitJob(id)! };
+  }
+
+  /** Runner side: hand out the oldest queued job and lease it. Dead runners lose their lease and the job is retried. */
+  claimRender(runnerId: string, leaseSec = 90): { job: RenderJob; plan: RenderPlan } | null {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    for (const r of sql.exec<RenderRow>(`SELECT * FROM render_jobs WHERE status = 'running' AND lease_expires < ?`, now).toArray()) {
+      if (r.attempts >= MAX_ATTEMPTS) this.setJob(r.id, { status: 'failed', error: 'The renderer stopped responding too many times.', lease_expires: null });
+      else this.setJob(r.id, { status: 'queued', message: 'Runner lost, retrying', runner: null, lease_expires: null });
+      this.emitJob(r.id);
+    }
+    const next = sql.exec<RenderRow>(`SELECT * FROM render_jobs WHERE status = 'queued' ORDER BY ts ASC LIMIT 1`).toArray()[0];
+    if (!next) return null;
+    const lease = Math.min(Math.max(leaseSec, 1), 600);
+    this.setJob(next.id, { status: 'running', runner: runnerId, attempts: next.attempts + 1, lease_sec: lease, lease_expires: now + lease * 1000, progress: 0, message: 'Starting', error: null });
+    return { job: this.emitJob(next.id)!, plan: JSON.parse(next.plan) as RenderPlan };
+  }
+
+  renderProgress(id: string, runnerId: string, pct: number, message?: string): RenderResult<{ job: RenderJob }> {
+    const r = this.ownedRunning(id, runnerId); if ('ok' in r) return r;
+    this.setJob(id, { progress: Math.min(Math.max(pct, 0), 1), message: message ?? r.message, lease_expires: Date.now() + r.lease_sec * 1000 });
+    return { ok: true, job: this.emitJob(id)! };
+  }
+
+  completeRender(id: string, runnerId: string, output: { uri: string; bytes?: number; durationSec?: number; hasAudio?: boolean }): RenderResult<{ job: RenderJob }> {
+    const r = this.ownedRunning(id, runnerId); if ('ok' in r) return r;
+    this.setJob(id, { status: 'done', progress: 1, message: 'Done', output: JSON.stringify(output), lease_expires: null });
+    return { ok: true, job: this.emitJob(id)! };
+  }
+
+  failRender(id: string, runnerId: string, error: string, retryable = false): RenderResult<{ job: RenderJob }> {
+    const r = this.ownedRunning(id, runnerId); if ('ok' in r) return r;
+    if (retryable && r.attempts < MAX_ATTEMPTS) this.setJob(id, { status: 'queued', message: 'Retrying after an error', error, runner: null, lease_expires: null });
+    else this.setJob(id, { status: 'failed', error, message: 'Failed', lease_expires: null });
+    return { ok: true, job: this.emitJob(id)! };
+  }
+
+  private renderRow(id: string): RenderRow | undefined {
+    return this.ctx.storage.sql.exec<RenderRow>(`SELECT * FROM render_jobs WHERE id = ?`, id).toArray()[0];
+  }
+
+  private ownedRunning(id: string, runnerId: string): RenderRow | { ok: false; code: string; message: string } {
+    const r = this.renderRow(id);
+    if (!r) return { ok: false, code: 'NOT_FOUND', message: 'job not found' };
+    if (r.status === 'canceled') return { ok: false, code: 'CANCELED', message: 'job was canceled; stop work' };
+    if (r.status !== 'running' || r.runner !== runnerId) return { ok: false, code: 'NOT_OWNER', message: 'this runner no longer holds the job' };
+    return r;
+  }
+
+  private setJob(id: string, patch: Record<string, unknown>) {
+    const cols = Object.keys(patch);
+    this.ctx.storage.sql.exec(`UPDATE render_jobs SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated = ? WHERE id = ?`, ...(Object.values(patch) as (string | number | null)[]), Date.now(), id);
+  }
+
+  private emitJob(id: string): RenderJob | null {
+    const r = this.renderRow(id); if (!r) return null;
+    const job = this.rowToJob(r);
+    this.broadcast({ type: 'render', job });
+    return job;
+  }
+
+  private rowToJob(r: RenderRow): RenderJob {
+    return {
+      id: r.id, kind: r.kind, status: r.status, progress: r.progress, message: r.message, rev: r.rev, attempts: r.attempts,
+      createdAt: r.ts, updatedAt: r.updated, requestedBy: r.requested_by, runner: r.runner,
+      output: r.output ? (JSON.parse(r.output) as RenderJob['output']) : null, error: r.error, warnings: JSON.parse(r.warnings) as PlanProblem[],
+    };
   }
 
   // ---------- internals ----------

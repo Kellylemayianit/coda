@@ -30,10 +30,12 @@ async function same(a: string, b: string) {
 }
 app.use('/api/*', async (c, next) => {
   if (c.req.method === 'OPTIONS') return next();
-  const key = c.env.CODA_API_KEY;
-  if (!key) return c.json({ error: 'server not configured: set the CODA_API_KEY secret' }, 503);
+  // The render runner has its own token that only works on /runner/ routes; the user key never works there.
+  const isRunner = /^\/api\/projects\/[^/]+\/runner\//.test(new URL(c.req.url).pathname);
+  const key = isRunner ? c.env.RUNNER_TOKEN : c.env.CODA_API_KEY;
+  if (!key) return c.json({ error: `server not configured: set the ${isRunner ? 'RUNNER_TOKEN' : 'CODA_API_KEY'} secret` }, 503);
   const bearer = c.req.header('Authorization')?.replace(/^Bearer\s+/i, '');
-  const token = bearer ?? c.req.query('token') ?? ''; // ?token= exists because browsers cannot set headers on WebSockets
+  const token = bearer ?? (isRunner ? '' : c.req.query('token')) ?? ''; // ?token= exists only because browsers cannot set headers on WebSockets
   if (!(await same(token, key))) return c.json({ error: 'unauthorized' }, 401);
   return next();
 });
@@ -163,8 +165,8 @@ app.get('/api/projects/:id/settings', async (c) => {
 });
 app.put('/api/projects/:id/settings', async (c) => {
   const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
-  const b = z.object({ trainingOptIn: z.boolean().optional() }).safeParse(await c.req.json().catch(() => null));
-  if (!b.success) return bad(c, 'trainingOptIn must be true or false');
+  const b = z.object({ trainingOptIn: z.boolean().optional(), requireReview: z.boolean().optional() }).safeParse(await c.req.json().catch(() => null));
+  if (!b.success) return bad(c, 'trainingOptIn and requireReview must be true or false');
   return c.json(await p.stub.setSettings(b.data));
 });
 // Ciphertext only. Decryption needs the private key, which never lives in this Worker.
@@ -257,8 +259,67 @@ app.post('/api/projects/:id/assets/:assetId/analyze', async (c) => {
   }
 });
 
-// ---- compile: placeholder until the render worker exists ----
-app.post('/api/projects/:id/compile', (c) => c.json({ error: 'render worker not connected yet' }, 501));
+// ---- render jobs (the runner pulls these; see docs/RENDER.md) ----
+const jobStatus = (r: { ok: boolean; code?: string }) => (r.ok ? 200 : r.code === 'NOT_FOUND' ? 404 : r.code === 'NOT_OWNER' || r.code === 'CANCELED' ? 409 : 422);
+app.post('/api/projects/:id/render', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  if (!(await p.stub.exists())) return bad(c, 'project not found', 404);
+  const b = z.object({ kind: z.enum(['preview', 'master']).default('preview'), force: z.boolean().optional() }).safeParse(await c.req.json().catch(() => ({})));
+  if (!b.success) return bad(c, 'kind must be preview or master');
+  const r = await p.stub.createRender({ ...b.data, by: 'user' });
+  return c.json(r, r.ok ? 200 : 422);
+});
+app.post('/api/projects/:id/compile', async (c) => { // kept for the Narrative API name: compile = queue a master render
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const r = await p.stub.createRender({ kind: 'master', by: 'api' });
+  return c.json(r, r.ok ? 200 : 422);
+});
+app.get('/api/projects/:id/render', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  return c.json({ jobs: await p.stub.listRenders(20) });
+});
+app.get('/api/projects/:id/render/:jobId', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const j = await p.stub.getRender(c.req.param('jobId'));
+  return j ? c.json({ job: j }) : bad(c, 'job not found', 404);
+});
+app.post('/api/projects/:id/render/:jobId/approve', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const r = await p.stub.approveRender(c.req.param('jobId')); return c.json(r, jobStatus(r));
+});
+app.post('/api/projects/:id/render/:jobId/cancel', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const r = await p.stub.cancelRender(c.req.param('jobId')); return c.json(r, jobStatus(r));
+});
+
+// runner endpoints (RUNNER_TOKEN only)
+const RunnerId = z.string().min(1).max(80);
+app.post('/api/projects/:id/runner/claim', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  if (!(await p.stub.exists())) return bad(c, 'project not found', 404);
+  const b = z.object({ runnerId: RunnerId, leaseSec: z.number().int().min(1).max(600).optional() }).safeParse(await c.req.json().catch(() => null));
+  if (!b.success) return bad(c, 'runnerId required');
+  const claimed = await p.stub.claimRender(b.data.runnerId, b.data.leaseSec);
+  return claimed ? c.json(claimed) : c.body(null, 204);
+});
+app.post('/api/projects/:id/runner/jobs/:jobId/progress', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const b = z.object({ runnerId: RunnerId, pct: z.number().min(0).max(1), message: z.string().max(200).optional() }).safeParse(await c.req.json().catch(() => null));
+  if (!b.success) return bad(c, 'runnerId and pct (0 to 1) required');
+  const r = await p.stub.renderProgress(c.req.param('jobId'), b.data.runnerId, b.data.pct, b.data.message); return c.json(r, jobStatus(r));
+});
+app.post('/api/projects/:id/runner/jobs/:jobId/complete', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const b = z.object({ runnerId: RunnerId, output: z.object({ uri: z.string().min(1).max(2000), bytes: z.number().optional(), durationSec: z.number().optional(), hasAudio: z.boolean().optional() }) }).safeParse(await c.req.json().catch(() => null));
+  if (!b.success) return bad(c, 'runnerId and output.uri required');
+  const r = await p.stub.completeRender(c.req.param('jobId'), b.data.runnerId, b.data.output); return c.json(r, jobStatus(r));
+});
+app.post('/api/projects/:id/runner/jobs/:jobId/fail', async (c) => {
+  const p = stubFor(c); if (!p) return bad(c, 'invalid project id');
+  const b = z.object({ runnerId: RunnerId, error: z.string().max(500), retryable: z.boolean().optional() }).safeParse(await c.req.json().catch(() => null));
+  if (!b.success) return bad(c, 'runnerId and error required');
+  const r = await p.stub.failRender(c.req.param('jobId'), b.data.runnerId, b.data.error, b.data.retryable); return c.json(r, jobStatus(r));
+});
 
 app.notFound((c) => c.json({ error: 'not found' }, 404));
 app.onError((err, c) => { console.error(err); return c.json({ error: 'internal error' }, 500); });

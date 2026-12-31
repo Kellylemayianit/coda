@@ -1,0 +1,10 @@
+{
+  "name": "coda-runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pulls render jobs from Coda and turns render plans into video with FFmpeg. No dependencies.",
+  "bin": { "coda-runner": "bin/coda-runner.mjs" },
+  "scripts": { "start": "node bin/coda-runner.mjs", "test": "node --test test/*.test.mjs" },
+  "engines": { "node": ">=22" }
+}

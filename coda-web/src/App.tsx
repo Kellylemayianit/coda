@@ -4,9 +4,9 @@ import { Connect } from './components/Connect';
 import { TopBar } from './components/TopBar';
 import { Preview } from './components/Preview';
 import { Timeline, RangeBar, useTimelineKeys } from './components/Timeline';
-import { AgentPanel, Inspector, AssetsPanel, CrewPanel } from './components/Panels';
+import { AgentPanel, Inspector, AssetsPanel, CrewPanel, RenderPanel } from './components/Panels';
 
-const TABS: { id: Tab; label: string }[] = [{ id: 'chat', label: 'Chat' }, { id: 'edit', label: 'Clip' }, { id: 'assets', label: 'Assets' }, { id: 'crew', label: 'Crew' }];
+const TABS: { id: Tab; label: string }[] = [{ id: 'chat', label: 'Chat' }, { id: 'edit', label: 'Clip' }, { id: 'assets', label: 'Assets' }, { id: 'render', label: 'Render' }];
 
 export default function App() {
   const edl = useStore((s) => s.edl);
@@ -34,7 +34,8 @@ export default function App() {
         </section>
         <aside className="right pane">
           <div data-pane="edit"><Inspector /></div>
-          <div data-pane="crew"><CrewPanel /></div>
+          <div data-pane="render"><RenderPanel /></div>
+          <div data-pane="crew" className="crew-pane"><CrewPanel /></div>
           <div data-pane="assets"><AssetsPanel /></div>
         </aside>
       </main>

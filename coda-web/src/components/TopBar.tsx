@@ -1,17 +1,16 @@
 import { useState } from 'react';
 import { useStore } from '../lib/store';
-import { api, type Mode } from '../lib/api';
+import type { Mode } from '../lib/api';
 import { sampleProposalOps } from '../lib/edl';
 
 const MODES: { id: Mode; label: string }[] = [{ id: 'manual', label: 'Manual' }, { id: 'copilot', label: 'Co-pilot' }, { id: 'autopilot', label: 'Autopilot' }];
 
 export function TopBar() {
   const { edl, mode, status, conn, undoStack, redoStack } = useStore();
-  const { setMode, undo, redo, disconnect, simulateProposal, say, setTraining } = useStore();
+  const { setMode, undo, redo, disconnect, simulateProposal, setTraining, setRequireReview, set } = useStore();
   const settings = useStore((s) => s.settings);
   const [dev, setDev] = useState(false);
   if (!edl || !conn) return null;
-  const render = async () => { const r = await api.compile(conn); say(r.json?.error ?? 'Render started', r.status === 200 ? 'info' : 'error'); };
   const modeIndex = Math.max(0, MODES.findIndex((m) => m.id === mode));
   return (
     <header className="topbar">
@@ -46,7 +45,11 @@ export function TopBar() {
                 onClick={() => void setTraining(!settings.trainingOptIn)}
               />
             </div>
-            <button className="btn sm" onClick={() => void render()}>Render master</button>
+            <div className="train" onClick={(e) => e.stopPropagation()}>
+              <span className="train-copy">Ask me before a master renders<span className="mut"> (human review before the final video)</span></span>
+              <button type="button" role="switch" aria-checked={settings.requireReview} aria-label="Ask me before a master renders" className="switch" onClick={() => void setRequireReview(!settings.requireReview)} />
+            </div>
+            <button className="btn sm" onClick={() => set({ tab: 'render' })}>Open render panel</button>
             <button className="btn sm" onClick={disconnect}>Disconnect</button>
           </div>
         )}

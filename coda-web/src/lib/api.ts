@@ -8,6 +8,12 @@ export interface Success { ok: true; rev: number; changes: Changes; edl: EDL }
 export type Result = Success | Failure;
 export interface ProposalRow { id: string; baseRev: number; summary?: string; ops: Op[]; status: 'pending' | 'accepted' | 'rejected' }
 export interface Lock { id: string; owner: string; start: number; end: number; trackIds: string[]; expires: number }
+export interface RenderJob {
+  id: string; kind: 'preview' | 'master'; status: 'awaiting_approval' | 'queued' | 'running' | 'done' | 'failed' | 'canceled';
+  progress: number; message: string | null; rev: number; attempts: number; createdAt: number; updatedAt: number;
+  output: { uri: string; bytes?: number; durationSec?: number; hasAudio?: boolean } | null; error: string | null;
+  warnings: { severity: 'error' | 'warning'; code: string; clipId?: string; message: string }[];
+}
 export type Preview = { ok: true; status: string; diff: EdlDiff } | Failure;
 export type Msg = Record<string, any>;
 
@@ -38,8 +44,11 @@ export const api = {
   analyses: (c: Conn) => http(c, 'GET', '/analysis'),
   analyze: (c: Conn, assetId: string) => http(c, 'POST', `/assets/${encodeURIComponent(assetId)}/analyze`, {}),
   settings: (c: Conn) => http(c, 'GET', '/settings'),
-  setSettings: (c: Conn, trainingOptIn: boolean) => http(c, 'PUT', '/settings', { trainingOptIn }),
-  compile: (c: Conn) => http(c, 'POST', '/compile', {}),
+  setSettings: (c: Conn, patch: { trainingOptIn?: boolean; requireReview?: boolean }) => http(c, 'PUT', '/settings', patch),
+  render: (c: Conn, kind: 'preview' | 'master', force?: boolean) => http(c, 'POST', '/render', { kind, force }),
+  renders: (c: Conn) => http(c, 'GET', '/render'),
+  approveRender: (c: Conn, id: string) => http(c, 'POST', `/render/${id}/approve`, {}),
+  cancelRender: (c: Conn, id: string) => http(c, 'POST', `/render/${id}/cancel`, {}),
 };
 
 /** WebSocket client with request/response matching and automatic reconnect. */

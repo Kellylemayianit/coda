@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import type { Analysis, EDL, Op, EdlDiff } from 'coda-edl';
-import { api, Live, type Conn, type Lock, type Mode, type Msg, type ProposalRow, type Result } from './api';
+import { api, Live, type Conn, type Lock, type Mode, type Msg, type ProposalRow, type RenderJob, type Result } from './api';
 
-export type Tab = 'chat' | 'edit' | 'assets' | 'crew';
+export type Tab = 'chat' | 'edit' | 'assets' | 'render';
 export type ThreadItem =
   | { id: string; kind: 'user' | 'agent' | 'event'; text: string; ts: number; runId?: string; served?: string }
   | { id: string; kind: 'proposal'; proposalId: string; ts: number };
@@ -34,7 +34,8 @@ interface State {
   agentStatus: string | null;
   analyses: Record<string, Analysis>;
   analyzing: string | null;
-  settings: { trainingOptIn: boolean; trainingAvailable: boolean };
+  settings: { trainingOptIn: boolean; trainingAvailable: boolean; requireReview: boolean };
+  renders: RenderJob[];
 
   connect(conn: Conn): Promise<void>;
   disconnect(): void;
@@ -50,6 +51,11 @@ interface State {
   lockRange(): Promise<void>;
   setTraining(on: boolean): Promise<void>;
   loadAnalyses(): Promise<void>;
+  loadRenders(): Promise<void>;
+  startRender(kind: 'preview' | 'master'): Promise<void>;
+  approveRender(id: string): Promise<void>;
+  cancelRender(id: string): Promise<void>;
+  setRequireReview(on: boolean): Promise<void>;
   analyzeAsset(assetId: string): Promise<void>;
   say(text: string, kind?: 'info' | 'error'): void;
   set(p: Partial<State>): void;
@@ -100,7 +106,8 @@ export const useStore = create<State>()((set, get) => {
         break;
       }
       case 'locks': set({ locks: m.locks }); break;
-      case 'analysis': void get().loadAnalyses(); break;
+      case 'analysis': void get().loadAnalyses(); void get().loadRenders(); break;
+      case 'render': set((st) => ({ renders: st.renders.some((j) => j.id === m.job.id) ? st.renders.map((j) => (j.id === m.job.id ? m.job : j)) : [m.job, ...st.renders] })); break;
       case 'proposal':
         set((st) => ({ proposals: st.proposals.some((p) => p.id === m.proposal.id) ? st.proposals : [{ ...m.proposal, status: 'pending' }, ...st.proposals] }));
         push({ kind: 'proposal', proposalId: m.proposal.id });
@@ -124,7 +131,7 @@ export const useStore = create<State>()((set, get) => {
     conn: null, status: 'idle', edl: null, mode: 'copilot', sid: '', proposals: [], locks: [], thread: [],
     activeProposal: null, previewDiff: null, selection: null, playhead: 0, playing: false, zoom: 40, range: null,
     draft: '', tab: 'chat', toast: null, undoStack: [], redoStack: [], live: null,
-    agentBusy: false, agentStatus: null, analyses: {}, analyzing: null, settings: { trainingOptIn: false, trainingAvailable: false },
+    agentBusy: false, agentStatus: null, analyses: {}, analyzing: null, settings: { trainingOptIn: false, trainingAvailable: false, requireReview: true }, renders: [],
 
     set: (p) => set(p),
 
@@ -259,9 +266,43 @@ export const useStore = create<State>()((set, get) => {
       finally { set({ analyzing: null }); await get().loadAnalyses(); }
     },
 
+    async loadRenders() {
+      const conn = get().conn; if (!conn) return;
+      const r = await api.renders(conn);
+      if (r.status === 200) set({ renders: r.json.jobs });
+    },
+
+    async startRender(kind) {
+      const conn = get().conn; if (!conn) return;
+      const r = await api.render(conn, kind);
+      if (r.status === 200) {
+        const job = r.json.job as RenderJob;
+        set((st) => ({ renders: st.renders.some((j) => j.id === job.id) ? st.renders : [job, ...st.renders] }));
+        get().say(r.json.reused ? 'The same content was already rendered or queued.' : job.status === 'awaiting_approval' ? 'Master queued. Approve it to start.' : 'Render queued. A runner will pick it up.');
+      } else get().say(r.json?.message ?? r.json?.error ?? 'Could not start the render', 'error');
+    },
+
+    async approveRender(id) {
+      const conn = get().conn; if (!conn) return;
+      const r = await api.approveRender(conn, id);
+      if (r.status !== 200) get().say(r.json?.message ?? 'Could not approve', 'error');
+    },
+
+    async cancelRender(id) {
+      const conn = get().conn; if (!conn) return;
+      const r = await api.cancelRender(conn, id);
+      if (r.status !== 200) get().say(r.json?.message ?? 'Could not cancel', 'error');
+    },
+
+    async setRequireReview(on) {
+      const conn = get().conn; if (!conn) return;
+      const r = await api.setSettings(conn, { requireReview: on });
+      if (r.status === 200) set((s) => ({ settings: { ...s.settings, ...r.json } }));
+    },
+
     async setTraining(on) {
       const conn = get().conn; if (!conn) return;
-      const r = await api.setSettings(conn, on);
+      const r = await api.setSettings(conn, { trainingOptIn: on });
       if (r.status === 200) { set((s) => ({ settings: { ...s.settings, ...r.json } })); get().say(on ? 'Agent chats from this project will be saved encrypted for training.' : 'Training contribution turned off.'); }
     },
 

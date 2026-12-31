@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { RenderJob } from '../lib/api';
 import { cutOps, cutsForClip, type Asset } from 'coda-edl';
 import { useStore } from '../lib/store';
 import { describeOp, fpsOf, pickInsertTrack, secToFrames, toClock } from '../lib/edl';
@@ -198,6 +199,52 @@ export function CrewPanel() {
       <div className="pad stack">
         {CREW.map((c) => <div key={c.name}><span className={`dot ${c.on ? 'on' : ''}`} />{c.name} <span className="mut">{c.role}</span></div>)}
         <div className="mut">The agent's models are set per role (master, retry, shadow) on the server. This list is a preview; live status comes later.</div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Render ----------------
+const STATUS_LABEL: Record<RenderJob['status'], string> = { awaiting_approval: 'Needs your approval', queued: 'Waiting for a runner', running: 'Rendering', done: 'Done', failed: 'Failed', canceled: 'Canceled' };
+const fmtBytes = (n?: number) => (n === undefined ? '' : n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+export function RenderPanel() {
+  const renders = useStore((s) => s.renders);
+  const review = useStore((s) => s.settings.requireReview);
+  const { startRender, approveRender, cancelRender } = useStore();
+  return (
+    <div className="panel">
+      <div className="panel-hd"><span>Render</span><span className="mono mut">{renders.length}</span></div>
+      <div className="pad stack">
+        <div className="row">
+          <button className="btn go" onClick={() => void startRender('preview')}>Preview (480p)</button>
+          <button className="btn" onClick={() => void startRender('master')}>Master (1080p){review ? ' - needs approval' : ''}</button>
+        </div>
+        <div className="mut">A runner program renders the video on your own machine or server and reports back here. If jobs stay on "Waiting for a runner", no runner is connected yet.</div>
+        {renders.length === 0 && <div className="mut">No renders yet.</div>}
+        {renders.map((j) => (
+          <div className={`card job ${j.status}`} key={j.id}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <strong>{j.kind === 'master' ? 'Master' : 'Preview'}</strong>
+              <span className="mono mut">{STATUS_LABEL[j.status]}{j.status === 'running' ? ` ${Math.round(j.progress * 100)}%` : ''}</span>
+            </div>
+            {(j.status === 'running' || j.status === 'queued') && <div className="bar-track"><div className="bar-fill" style={{ width: `${Math.round(j.progress * 100)}%` }} /></div>}
+            {j.message && j.status === 'running' && <div className="mono mut">{j.message}</div>}
+            {j.warnings.filter((w) => w.severity === 'warning').map((w, i) => <div key={i} className="mono" style={{ color: 'var(--amber)' }}>{w.message}</div>)}
+            {j.error && <div className="mono" style={{ color: 'var(--red)' }}>{j.error}</div>}
+            {j.output && (
+              <div className="mono mut ellipsis">
+                {/^https?:/.test(j.output.uri) ? <a href={j.output.uri} target="_blank" rel="noreferrer">Open the video</a> : j.output.uri}
+                {' '}{fmtBytes(j.output.bytes)}{j.output.durationSec ? ` ${j.output.durationSec.toFixed(1)}s` : ''}
+              </div>
+            )}
+            <div className="row">
+              {j.status === 'awaiting_approval' && <button className="btn go sm" onClick={() => void approveRender(j.id)}>Approve</button>}
+              {['awaiting_approval', 'queued', 'running'].includes(j.status) && <button className="btn sm" onClick={() => void cancelRender(j.id)}>Cancel</button>}
+              <span className="mono mut">from revision {j.rev}</span>
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

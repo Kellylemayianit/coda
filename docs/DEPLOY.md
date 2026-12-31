@@ -79,6 +79,14 @@ On the `production` environment, add **Required reviewers** if you want a manual
 Change the `CODA_API_KEY` environment secret in GitHub and re-run the deploy, or run `wrangler secret put CODA_API_KEY --env staging` by hand. Everyone must enter the new key on the Connect screen.
 
 ## 7. Rollback and logs
+**Reading live logs.** Two things trip people up: `--env` takes the environment's *name in the config* (`staging`), not the Worker's name (`coda-staging`), and Wrangler reads its config from the folder you are in, which is `coda-api/`. Either of these works:
+```
+cd coda-api && npx wrangler tail --env staging            # config found here, env name staging
+npx wrangler tail coda-staging --format pretty            # from anywhere: the Worker name, no --env
+```
+Leave it running, then use the app; each request and error scrolls past. Production is `npx wrangler tail coda`. Past logs are in the dashboard under Workers, `coda-staging`, Observability. GitHub build and deploy output is in the repository's Actions tab.
+
+Other useful commands:
 ```
 npx wrangler versions list --env staging
 npx wrangler rollback --env staging          # to the previous version, or pass a version id
@@ -105,6 +113,9 @@ The domain's DNS must be on Cloudflare. Redeploy.
 - **Optional secrets:** `CODA_TRAIN_PUBKEY` for the encrypted training log (`npx wrangler secret put CODA_TRAIN_PUBKEY --env staging`), and a key per extra OpenAI-compatible target you add to `LLM_ROUTES`.
 - **Budgets:** `AGENT_DAILY_CALLS`, `AGENT_MAX_ROUNDS` and `ANALYSIS_DAILY` are optional vars.
 
+## 10b. The render runner
+Rendering needs a runner and a secret: `npx wrangler secret put RUNNER_TOKEN --env staging`. Setup, security and troubleshooting are in `docs/RENDER.md`.
+
 ## 11. Why a Worker and not Pages
 The Worker already hosts the Durable Objects, so serving the frontend from it as static assets keeps one deploy, one URL, no CORS, and one set of secrets. Pages would add a second project and a cross-origin API. If you ever want the frontend separate, set `CODA_ORIGINS` on the Worker to its origin and deploy `coda-web/dist` anywhere.
 
@@ -122,4 +133,4 @@ The Worker already hosts the Durable Objects, so serving the frontend from it as
 | Action fails at "Deploy" with an authentication error | The token is missing the Workers edit permission or targets another account. Recreate it with the template in step 2. |
 
 ## 13. Current limits
-One shared API key (no per-user accounts yet; WebSocket `?actor=` and lock deletion trust the caller), no uploads or render worker (the Render button reports `501`), speech analysis works directly on audio only unless the `MEDIA` binding is enabled (25 MB raw / base64 Worker memory ceiling), no audio or image playback in the preview yet, chat and undo history reset on UI reload, and the agent and analysis depend on live Workers AI verification (section 10). Dev tools include a simulated agent proposal so the Co-pilot flow can be tried now.
+One shared API key (no per-user accounts yet; WebSocket `?actor=` and lock deletion trust the caller), no uploads (assets are registered by URL), rendering needs a runner you start yourself (`docs/RENDER.md`; no hosted runner or storage yet), speech analysis works directly on audio only unless the `MEDIA` binding is enabled (25 MB raw / base64 Worker memory ceiling), no audio or image playback in the preview yet, chat and undo history reset on UI reload, and the agent and analysis depend on live Workers AI verification (section 10). Dev tools include a simulated agent proposal so the Co-pilot flow can be tried now.
